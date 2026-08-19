@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>我的云盘</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <!-- 登录 -->
+  <div id="login-view" class="login-wrap" hidden>
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="login-logo">☁️</div>
+      <h1>我的云盘</h1>
+      <p class="login-sub">输入访问密码进入</p>
+      <input id="login-password" type="password" placeholder="访问密码" autocomplete="current-password" required />
+      <button type="submit">进入</button>
+      <p id="login-error" class="login-error"></p>
+    </form>
+  </div>
+
+  <!-- 主界面 -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="brand">☁️ 我的云盘</div>
+      <nav id="breadcrumb" class="breadcrumb"></nav>
+      <div class="spacer"></div>
+      <input id="search" type="search" placeholder="搜索当前目录" />
+      <button id="btn-upload" class="btn">上传</button>
+      <button id="btn-mkdir" class="btn">新建文件夹</button>
+      <button id="btn-shares" class="btn">我的分享</button>
+      <button id="btn-logout" class="btn ghost">退出</button>
+    </header>
+
+    <input type="file" id="file-input" multiple hidden />
+
+    <main id="file-area" class="file-area">
+      <div id="drop-hint" class="drop-hint">拖拽文件到这里上传</div>
+      <div id="file-list" class="file-list"></div>
+      <div id="empty" class="empty" hidden>这里还没有文件</div>
+    </main>
+
+    <div id="progress-wrap" class="progress-wrap" hidden>
+      <span id="progress-name"></span>
+      <progress id="progress" max="100" value="0"></progress>
+    </div>
+  </div>
+
+  <!-- 右键菜单 -->
+  <div id="ctx-menu" class="ctx-menu" hidden></div>
+
+  <!-- 预览 -->
+  <div id="preview" class="preview" hidden>
+    <div class="preview-top">
+      <span id="preview-name"></span>
+      <button id="preview-close" class="icon-btn">✕</button>
+    </div>
+    <div id="preview-body" class="preview-body"></div>
+  </div>
+
+  <!-- 创建分享 -->
+  <div id="share-dialog" class="modal" hidden>
+    <div class="modal-card">
+      <h2>创建分享链接</h2>
+      <p id="share-target" class="muted"></p>
+      <label class="field">密码（可选）
+        <input type="text" id="share-password" placeholder="留空则不设密码" />
+      </label>
+      <label class="field">有效期
+        <select id="share-expiry">
+          <option value="0">永久有效</option>
+          <option value="1">1 天</option>
+          <option value="7">7 天</option>
+          <option value="30">30 天</option>
+        </select>
+      </label>
+      <div class="modal-actions">
+        <button id="share-cancel" class="btn ghost">取消</button>
+        <button id="share-confirm" class="btn">生成链接</button>
+      </div>
+      <div id="share-result" hidden>
+        <input id="share-url" readonly />
+        <button id="share-copy" class="btn">复制</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 我的分享 -->
+  <div id="shares-dialog" class="modal" hidden>
+    <div class="modal-card wide">
+      <h2>我的分享</h2>
+      <div id="shares-list" class="shares-list"></div>
+      <div class="modal-actions">
+        <button id="shares-close" class="btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
