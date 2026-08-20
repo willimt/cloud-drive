@@ -1,7 +1,10 @@
 // 可续传的文件夹移动任务。任务记录保存在系统目录，避免单次请求耗尽子请求额度。
-import { SYSTEM, copyObject } from './bucket.js';
+import { SYSTEM, copyObjectIfAbsent } from './bucket.js';
+import { mapWithConcurrency } from './concurrency.js';
+import { reservePaths, releasePaths } from './reservation.js';
 
 const BATCH_SIZE = 100;
+const COPY_CONCURRENCY = 4;
 
 function operationKey(id) {
   return SYSTEM + 'moves/' + id + '.json';
@@ -44,23 +47,50 @@ async function putMoveOperation(bucket, operation) {
 export async function processMoveBatch(bucket, operation) {
   if (operation.done) return operation;
 
+  operation.reservationId = operation.reservationId || 'move-' + operation.id;
+  if (!(await reservePaths(bucket, [operation.from, operation.to], operation.reservationId))) {
+    const error = new Error('源路径或目标路径正在被其他操作处理');
+    error.code = 'PATH_BUSY';
+    throw error;
+  }
+
   const listed = await bucket.list({ prefix: operation.from, limit: BATCH_SIZE });
   const objects = listed.objects || [];
   if (!objects.length) {
     operation.done = true;
     await putMoveOperation(bucket, operation);
+    await releasePaths(bucket, [operation.from, operation.to], operation.reservationId);
     return operation;
   }
 
-  for (const object of objects) {
+  let movedThisBatch = 0;
+  await mapWithConcurrency(objects, COPY_CONCURRENCY, async (object) => {
     const relative = object.key.slice(operation.from.length);
-    await copyObject(bucket, object.key, operation.to + relative);
+    const destination = operation.to + relative;
+    const copied = await copyObjectIfAbsent(bucket, object.key, destination, {
+      fdMoveId: operation.id,
+      fdMoveSource: object.key,
+    });
+    if (!copied) {
+      const existing = await bucket.head(destination);
+      const metadata = existing && existing.customMetadata;
+      if (metadata && metadata.fdMoveId === operation.id && metadata.fdMoveSource === object.key) {
+        await bucket.delete(object.key);
+        movedThisBatch += 1;
+        return;
+      }
+      const error = new Error('目标中已存在「' + destination + '」，移动已暂停且未覆盖文件');
+      error.code = 'DESTINATION_CONFLICT';
+      throw error;
+    }
     await bucket.delete(object.key);
-    operation.moved += 1;
-  }
+    movedThisBatch += 1;
+  });
+  operation.moved += movedThisBatch;
 
   operation.done = !listed.truncated;
   await putMoveOperation(bucket, operation);
+  if (operation.done) await releasePaths(bucket, [operation.from, operation.to], operation.reservationId);
   return operation;
 }
 

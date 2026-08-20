@@ -11,10 +11,10 @@
 - 文件上传、下载、拖拽上传；同名文件自动保存为 `文件名 (1).扩展名`
 - 大于等于 64 MiB 的文件自动分片上传，支持暂停、继续、重试和取消
 - 列表/网格视图、多选、批量移动和批量删除
-- 全盘搜索、大目录分页和可恢复的大文件夹操作
+- 全盘搜索、大目录分页（每批 200 项）和可恢复的大文件夹操作
 - 图片、视频、音频、文本和 PDF 在线预览
 - 回收站、恢复和永久删除
-- 文件及文件夹分享，可设置密码、有效期并随时撤销
+- 文件及文件夹分享，可设置密码、有效期，支持单独撤销或一键撤销全部
 - 显示文件上传时间
 
 ## 工作方式
@@ -24,7 +24,8 @@
   └─ Cloudflare Pages
        ├─ 静态页面：index.html、share.html、static/
        ├─ Pages Functions：登录、文件操作、预览、分享
-       └─ R2 绑定 BUCKET：文件、分享记录和任务状态
+       ├─ R2 绑定 BUCKET：文件、分享记录和任务状态
+       └─ Images 绑定 IMAGES：生成低流量网格缩略图
 ```
 
 R2 存储桶不需要、也不应该开启公开访问。所有文件都通过 Pages Functions 进行鉴权后读写。系统数据保存在 R2 的 `_$system$/` 路径下，普通文件接口不会显示或修改这些对象。
@@ -174,6 +175,10 @@ R2 提供免费用量，但首次使用仍需在 **Storage & databases → R2 �
 
 保存后必须重新部署，绑定才会进入 Pages Functions。
 
+### 第 5.5 步：启用缩略图优化
+
+`wrangler.jsonc` 已声明名为 `IMAGES` 的 Cloudflare Images 绑定和缓存。如果 Dashboard 不会自动读取该绑定，请在 **Settings → Bindings** 中添加 Images 绑定，变量名使用 `IMAGES`，并在 **Images → Transformations** 启用图片转换。未配置时云盘其他功能仍可使用，网格会显示轻量占位图，不会下载完整原图。
+
 ### 第 6 步：重新部署并验收
 
 在 **Deployments** 中找到最新部署，选择 **Retry deployment / Redeploy**。部署完成后打开 `https://你的项目.pages.dev`，依次检查：
@@ -212,6 +217,8 @@ Cloudflare 会自动构建和发布。Pages 的代码回滚不会回滚 R2 文�
 - 点击文件名可预览受支持的格式；Office 文档需要下载后用 Office/WPS 打开。
 - 分享链接本身可公开访问，请为敏感分享设置密码和较短有效期，并在用完后撤销。
 - 大目录搜索、移动、删除或恢复可能需要多次请求，页面会继续处理并显示状态。
+- 分享和回收站列表使用分页，记录较多时可点击“加载更多”。
+- 移动或重命名会同步现有分享路径；移入回收站会自动使相关分享失效。
 
 ## 安全与数据建议
 
@@ -261,3 +268,4 @@ R2 不收公网出口流量费，但存储、读取和写入操作超过免费�
 - [Pages Functions bindings](https://developers.cloudflare.com/pages/functions/bindings/)
 - [Pages Wrangler configuration](https://developers.cloudflare.com/pages/functions/wrangler-configuration/)
 - [R2 get started](https://developers.cloudflare.com/r2/get-started/)
+- [Cloudflare Images Workers binding](https://developers.cloudflare.com/images/optimization/binding/)

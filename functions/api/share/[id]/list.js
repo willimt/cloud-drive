@@ -24,9 +24,8 @@ export async function onRequestGet(context) {
   if (abs !== base && !abs.startsWith(base)) return json({ error: '路径越界' }, 400);
 
   const cursor = url.searchParams.get('cursor') || undefined;
-  const { files, folders, cursor: nextCursor, truncated } = await listDir(env.BUCKET, abs, { cursor, limit: 500 });
+  const { files, folders, cursor: nextCursor, truncated } = await listDir(env.BUCKET, abs, { cursor, limit: 200 });
   return json({
-    root: share.path,
     name: share.name,
     folders: folders.map((f) => f.slice(base.length)),
     files: files.map((f) => ({
@@ -34,7 +33,6 @@ export async function onRequestGet(context) {
       size: f.size,
       uploaded: f.uploaded,
       contentType: f.contentType,
-      path: f.key,
       rel: f.key.slice(base.length),
     })),
     cursor: nextCursor,

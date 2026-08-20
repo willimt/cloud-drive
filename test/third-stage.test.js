@@ -4,6 +4,7 @@ import { signToken } from '../functions/_shared/auth.js';
 import { SYSTEM } from '../functions/_shared/bucket.js';
 import { onRequestGet as search } from '../functions/api/search.js';
 import { onRequestGet as raw } from '../functions/api/raw.js';
+import { onRequestGet as thumbnail } from '../functions/api/thumbnail.js';
 import {
   onRequestGet as listTrash,
   onRequestPost as updateTrash,
@@ -32,6 +33,21 @@ test('global search finds nested files and excludes system objects', async () =>
   assert.equal(result.files.some((f) => f.key.startsWith(SYSTEM)), false);
 });
 
+test('global search enforces its response result limit', async () => {
+  const bucket = new MockR2Bucket();
+  const env = { AUTH_PASSWORD: 'owner', SESSION_SECRET: 'secret', BUCKET: bucket };
+  for (let i = 0; i < 250; i += 1) {
+    await bucket.put('matches/cloud-' + String(i).padStart(3, '0') + '.txt', 'x');
+  }
+  const response = await search({
+    env,
+    request: new Request('http://localhost/api/search?q=cloud', { headers: { Cookie: await ownerCookie(env) } }),
+  });
+  const result = await response.json();
+  assert.ok(result.files.length + result.folders.length <= 200);
+  assert.ok(result.cursor);
+});
+
 test('authenticated thumbnails support private conditional caching', async () => {
   const bucket = new MockR2Bucket();
   const env = { AUTH_PASSWORD: 'owner', SESSION_SECRET: 'secret', BUCKET: bucket };
@@ -53,6 +69,33 @@ test('authenticated thumbnails support private conditional caching', async () =>
   assert.equal(cached.status, 304);
 });
 
+test('grid thumbnails use the Images binding instead of returning the full original', async () => {
+  const bucket = new MockR2Bucket();
+  const images = {
+    input() {
+      const chain = {
+        transform() { return chain; },
+        output() {
+          return {
+            response: () => new Response('small-webp', { headers: { 'Content-Type': 'image/webp' } }),
+          };
+        },
+      };
+      return chain;
+    },
+  };
+  const env = { AUTH_PASSWORD: 'owner', SESSION_SECRET: 'secret', BUCKET: bucket, IMAGES: images };
+  await bucket.put('large-photo.jpg', 'full-resolution-image', { httpMetadata: { contentType: 'image/jpeg' } });
+  const response = await thumbnail({
+    env,
+    request: new Request('http://localhost/api/thumbnail?path=large-photo.jpg', {
+      headers: { Cookie: await ownerCookie(env) },
+    }),
+  });
+  assert.equal(response.headers.get('Content-Type'), 'image/webp');
+  assert.equal(await response.text(), 'small-webp');
+});
+
 test('file can be moved to trash, restored, and permanently purged', async () => {
   const bucket = new MockR2Bucket();
   const env = { AUTH_PASSWORD: 'owner', SESSION_SECRET: 'secret', BUCKET: bucket };
@@ -70,7 +113,7 @@ test('file can be moved to trash, restored, and permanently purged', async () =>
   assert.equal(await bucket.head('docs/report.txt'), null);
 
   const listed = await listTrash({ env, request: new Request('http://localhost/api/trash', { headers: { Cookie: cookie } }) });
-  assert.equal((await listed.json()).length, 1);
+  assert.equal((await listed.json()).items.length, 1);
 
   const restored = await updateTrash({
     env,

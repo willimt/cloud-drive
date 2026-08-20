@@ -48,9 +48,8 @@ export async function userPathExists(bucket, path, directory) {
 }
 
 // 上传同名文件时保留扩展名，并依次生成 name (1).ext、name (2).ext。
-export async function nextAvailableUploadPath(bucket, requestedPath) {
-  if (!(await visiblePathExists(bucket, requestedPath))) return requestedPath;
-
+export function numberedUploadPath(requestedPath, number) {
+  if (!number) return requestedPath;
   const slash = requestedPath.lastIndexOf('/');
   const directory = slash >= 0 ? requestedPath.slice(0, slash + 1) : '';
   const filename = slash >= 0 ? requestedPath.slice(slash + 1) : requestedPath;
@@ -59,8 +58,12 @@ export async function nextAvailableUploadPath(bucket, requestedPath) {
   const stem = hasExtension ? filename.slice(0, dot) : filename;
   const extension = hasExtension ? filename.slice(dot) : '';
 
-  for (let number = 1; number <= 10000; number += 1) {
-    const candidate = directory + stem + ' (' + number + ')' + extension;
+  return directory + stem + ' (' + number + ')' + extension;
+}
+
+export async function nextAvailableUploadPath(bucket, requestedPath) {
+  for (let number = 0; number <= 10000; number += 1) {
+    const candidate = numberedUploadPath(requestedPath, number);
     if (!(await visiblePathExists(bucket, candidate))) return candidate;
   }
   throw new Error('同名文件过多，无法生成可用文件名');

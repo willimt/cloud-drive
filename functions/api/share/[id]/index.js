@@ -15,7 +15,6 @@ export async function onRequestGet(context) {
     id: share.id,
     name: share.name,
     isFolder: !!share.isFolder,
-    root: share.path,
     needsPassword: !!share.passwordHash,
     authenticated: !!token,
     expiresAt: share.expiresAt || null,

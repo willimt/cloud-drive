@@ -37,7 +37,7 @@ export async function listDir(bucket, path, options = {}) {
       key: o.key,
       name: o.key.split('/').filter(Boolean).pop() || o.key,
       size: o.size,
-      uploaded: o.uploaded,
+      uploaded: Number(o.customMetadata && o.customMetadata.fdUploadedAt) || o.uploaded,
       contentType: (o.httpMetadata && o.httpMetadata.contentType) || null,
     }));
 
@@ -70,4 +70,24 @@ export async function copyObject(bucket, src, dst) {
     httpMetadata: obj.httpMetadata,
     customMetadata: obj.customMetadata,
   });
+}
+
+// 条件写入是防止“先检查、后写入”竞态的最后一道保护。
+export async function putObjectIfAbsent(bucket, key, body, options = {}) {
+  return bucket.put(key, body, Object.assign({}, options, {
+    onlyIf: new Headers({ 'If-None-Match': '*' }),
+  }));
+}
+
+export async function copyObjectIfAbsent(bucket, src, dst, customMetadata = {}) {
+  const obj = await bucket.get(src);
+  if (!obj) throw new Error('源文件不存在: ' + src);
+  const stored = await putObjectIfAbsent(bucket, dst, obj.body, {
+    httpMetadata: obj.httpMetadata,
+    customMetadata: Object.assign({}, obj.customMetadata || {}, customMetadata),
+  });
+  if (!stored && obj.body && typeof obj.body.cancel === 'function') {
+    try { await obj.body.cancel(); } catch (error) {}
+  }
+  return stored;
 }

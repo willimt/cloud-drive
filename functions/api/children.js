@@ -11,6 +11,6 @@ export async function onRequestGet(context) {
   const checked = normalizeUserPath(parsePath(request), { allowEmpty: true, directory: true });
   if (!checked.ok) return json({ error: checked.error }, 400);
   const cursor = new URL(request.url).searchParams.get('cursor') || undefined;
-  const data = await listDir(env.BUCKET, checked.value, { cursor, limit: 500 });
+  const data = await listDir(env.BUCKET, checked.value, { cursor, limit: 200 });
   return json(data);
 }

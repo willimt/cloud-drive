@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>我的云盘</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
-  <link rel="stylesheet" href="/static/app.css" />
+  <link rel="stylesheet" href="/static/app.css?v=20260820-2" />
 </head>
 <body>
   <!-- 登录 -->
@@ -107,6 +107,8 @@
       <h2>我的分享</h2>
       <div id="shares-list" class="shares-list"></div>
       <div class="modal-actions">
+        <button id="shares-load-more" class="btn ghost" hidden>加载更多</button>
+        <button id="shares-revoke-all" class="btn danger" hidden>撤销全部分享</button>
         <button id="shares-close" class="btn">关闭</button>
       </div>
     </div>
@@ -119,11 +121,12 @@
       <p class="muted">删除的内容会继续占用 R2 存储空间，永久删除后不可恢复。</p>
       <div id="trash-list" class="shares-list"></div>
       <div class="modal-actions">
+        <button id="trash-load-more" class="btn ghost" hidden>加载更多</button>
         <button id="trash-close" class="btn">关闭</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20260820-3"></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 import { SYSTEM } from './bucket.js';
+import { mapWithConcurrency } from './concurrency.js';
 
 export function trashRecordKey(id) {
   return SYSTEM + 'trash/records/' + id + '.json';
@@ -28,18 +29,34 @@ export async function deleteTrashRecord(bucket, id) {
   await bucket.delete(trashRecordKey(id));
 }
 
+export async function listTrashRecordsPage(bucket, cursor, limit = 100) {
+  const pageLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+  const listed = await bucket.list({
+    prefix: SYSTEM + 'trash/records/',
+    cursor: cursor || undefined,
+    limit: pageLimit,
+  });
+  const loaded = await mapWithConcurrency(listed.objects || [], 6, async (item) => {
+      try {
+        const object = await bucket.get(item.key);
+        return object ? JSON.parse(await object.text()) : null;
+      } catch (e) {
+        return null;
+      }
+  });
+  return {
+    items: loaded.filter(Boolean).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)),
+    cursor: listed.truncated ? listed.cursor : null,
+  };
+}
+
 export async function listTrashRecords(bucket) {
   const records = [];
-  let cursor;
+  let cursor = null;
   do {
-    const listed = await bucket.list({ prefix: SYSTEM + 'trash/records/', cursor, limit: 1000 });
-    for (const item of listed.objects || []) {
-      try {
-        const obj = await bucket.get(item.key);
-        if (obj) records.push(JSON.parse(await obj.text()));
-      } catch (e) {}
-    }
-    cursor = listed.truncated ? listed.cursor : undefined;
+    const page = await listTrashRecordsPage(bucket, cursor, 100);
+    records.push(...page.items);
+    cursor = page.cursor;
   } while (cursor);
   return records.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
 }

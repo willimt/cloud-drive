@@ -13,17 +13,37 @@ export class MockR2Bucket {
   constructor() {
     this.data = new Map();
     this.deleteCalls = [];
+    this.version = 0;
   }
 
   async put(key, body, options = {}) {
+    const conditional = options.onlyIf instanceof Headers
+      ? {
+          etagMatches: options.onlyIf.get('If-Match'),
+          etagDoesNotMatch: options.onlyIf.get('If-None-Match'),
+        }
+      : (options.onlyIf || {});
+    const conditionPasses = () => {
+      const current = this.data.get(key);
+      if (conditional.etagMatches && (!current || (current.etag !== conditional.etagMatches && current.httpEtag !== conditional.etagMatches))) return false;
+      if (conditional.etagDoesNotMatch === '*' && current) return false;
+      if (conditional.etagDoesNotMatch && current &&
+          (current.etag === conditional.etagDoesNotMatch || current.httpEtag === conditional.etagDoesNotMatch)) return false;
+      return true;
+    };
+    if (!conditionPasses()) return null;
+
     const bytes = await toBytes(body);
+    if (!conditionPasses()) return null;
+    this.version += 1;
     const record = {
       key,
       bytes,
       httpMetadata: options.httpMetadata || {},
       customMetadata: options.customMetadata || {},
       uploaded: new Date(),
-      httpEtag: '"mock-' + key.replace(/[^a-zA-Z0-9]/g, '-') + '-' + bytes.length + '"',
+      etag: 'mock-' + this.version + '-' + bytes.length,
+      httpEtag: '"mock-' + this.version + '-' + bytes.length + '"',
     };
     this.data.set(key, record);
     return this.object(record);
@@ -41,6 +61,7 @@ export class MockR2Bucket {
       httpMetadata: record.httpMetadata,
       customMetadata: record.customMetadata,
       httpEtag: record.httpEtag,
+      etag: record.etag,
       body: bytes,
       text: async () => decoder.decode(bytes),
     };

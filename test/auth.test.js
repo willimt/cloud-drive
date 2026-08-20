@@ -17,6 +17,11 @@ test('uses SESSION_SECRET independently from the login password', async () => {
   assert.equal(await verifyToken(token, { AUTH_PASSWORD: 'same-password', SESSION_SECRET: 'session-secret-b' }), null);
 });
 
+test('token signing fails closed when no server secret is configured', async () => {
+  await assert.rejects(() => signToken({ type: 'owner' }, {}, 60_000), /SESSION_SECRET|AUTH_PASSWORD/);
+  assert.equal(await verifyToken('invalid.token', {}), null);
+});
+
 test('blocks an address after five failed login attempts', async () => {
   const env = { AUTH_PASSWORD: 'correct', BUCKET: new MockR2Bucket() };
   let response;
@@ -42,6 +47,30 @@ test('blocks an address after five failed login attempts', async () => {
     }),
   });
   assert.equal(blockedCorrectPassword.status, 429);
+});
+
+test('concurrent failed logins do not lose rate-limit increments', async () => {
+  const env = { AUTH_PASSWORD: 'correct', BUCKET: new MockR2Bucket() };
+  const attempts = Array.from({ length: 5 }, () => login({
+    env,
+    request: new Request('http://localhost/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.20' },
+      body: JSON.stringify({ password: 'wrong' }),
+    }),
+  }));
+  const responses = await Promise.all(attempts);
+  assert.ok(responses.some((response) => response.status === 429));
+
+  const blocked = await login({
+    env,
+    request: new Request('http://localhost/api/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.20' },
+      body: JSON.stringify({ password: 'correct' }),
+    }),
+  });
+  assert.equal(blocked.status, 429);
 });
 
 test('successful login returns an HttpOnly owner cookie', async () => {

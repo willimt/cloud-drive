@@ -36,6 +36,7 @@ export async function onRequestPost(context) {
   } catch (e) {}
 
   const pass = String(body.password || '');
+  if (pass.length > 1024) return json({ ok: false, error: '密码输入过长' }, 400);
   const ok = timingSafeEqual(pass, env.AUTH_PASSWORD);
   if (!ok) {
     const failed = await recordLoginFailure(request, env.BUCKET);

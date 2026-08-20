@@ -177,14 +177,18 @@ input, select { font: inherit; }
   border-radius: 10px;
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(31,36,48,.04);
-  transition: background .12s;
+  transition: background-color .12s, opacity .12s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 54px;
 }
 .row:hover { background: #f7f9fd; }
 .row.selected { outline: 2px solid #93c5fd; background: #eff6ff; }
+.row.pending { opacity: .62; cursor: wait; pointer-events: auto; }
+.row.pending .name::after { content: '（处理中…）'; color: var(--muted); font-size: 12px; }
 .row-select { width: 17px; height: 17px; flex: none; accent-color: var(--accent); }
 .row-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
 .row .icon { font-size: 22px; flex: none; }
-.row .thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; flex: none; }
+.row .thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; flex: none; background: #eef0f5; }
 .row .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .row-more {
@@ -210,6 +214,7 @@ input, select { font: inherit; }
   flex-direction: column;
   justify-content: center;
   text-align: center;
+  contain-intrinsic-size: auto 150px;
 }
 .grid-view .row-main { flex-direction: column; justify-content: center; width: 100%; }
 .grid-view .row .icon { font-size: 44px; }

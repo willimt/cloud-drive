@@ -2,10 +2,25 @@
 (function () {
   'use strict';
 
-  const CHUNK = 64 * 1024 * 1024; // 64MB 分片阈值
+  const CHUNK = 32 * 1024 * 1024; // 小文件服务端需缓冲以安全处理并发同名上传
+  const MAX_OBJECT_SIZE = 5 * 1024 * 1024 * 1024 * 1024 - 5 * 1024 * 1024 * 1024;
+  const CWD_STORAGE_KEY = 'cloud-drive-cwd';
+
+  function restoredDirectory() {
+    try {
+      let path = String(localStorage.getItem(CWD_STORAGE_KEY) || '').replace(/^\/+/, '');
+      if (!path) return '';
+      const parts = path.split('/').filter(Boolean);
+      if (parts.some((part) => part === '.' || part === '..') || path.startsWith('_$')) return '';
+      if (!path.endsWith('/')) path += '/';
+      return path;
+    } catch (e) {
+      return '';
+    }
+  }
 
   const state = {
-    cwd: '', // 当前目录，根为 ''，目录以 / 结尾
+    cwd: restoredDirectory(), // 当前目录，根为 ''，目录以 / 结尾
     files: [],
     folders: [],
     cursor: null,
@@ -13,6 +28,7 @@
     searching: false,
     ctx: null, // { kind: 'file'|'folder', path, name }
     selected: new Map(),
+    pending: new Set(),
     view: localStorage.getItem('cloud-drive-view') === 'grid' ? 'grid' : 'list',
   };
 
@@ -58,18 +74,68 @@
     shareCopy: $('share-copy'),
     sharesDialog: $('shares-dialog'),
     sharesList: $('shares-list'),
+    sharesLoadMore: $('shares-load-more'),
+    sharesRevokeAll: $('shares-revoke-all'),
     sharesClose: $('shares-close'),
     trashDialog: $('trash-dialog'),
     trashList: $('trash-list'),
+    trashLoadMore: $('trash-load-more'),
     trashClose: $('trash-close'),
   };
   let uploadControl = null;
+  let uploadBatchActive = false;
+  let recoveringMoves = false;
   let hideProgressTimer = null;
   let searchTimer = null;
+  let searchRequest = null;
+  let searchRequestSequence = 0;
+  let directoryRequest = null;
+  let directoryRequestSequence = 0;
+  let thumbnailObserver = null;
+  let thumbnailGeneration = 0;
+  let thumbnailActive = 0;
+  const thumbnailQueue = [];
+  const thumbnailLoading = new Set();
+  const directoryCache = new Map();
+  let shareRecords = [];
+  let sharesCursor = null;
+  let trashRecords = [];
+  let trashCursor = null;
+  let shareMaintenanceChain = Promise.resolve();
 
   // ---------- 基础工具 ----------
   function show(node) { node.hidden = false; }
   function hide(node) { node.hidden = true; }
+
+  function setCurrentDirectory(path) {
+    state.cwd = path || '';
+    try { localStorage.setItem(CWD_STORAGE_KEY, state.cwd); } catch (e) {}
+  }
+
+  function cacheDirectory(path) {
+    directoryCache.delete(path);
+    directoryCache.set(path, {
+      files: state.files.map((file) => Object.assign({}, file)),
+      folders: state.folders.slice(),
+      cursor: state.cursor,
+    });
+    while (directoryCache.size > 20) directoryCache.delete(directoryCache.keys().next().value);
+  }
+
+  function applyCachedDirectory(cached) {
+    state.files = cached.files.map((file) => Object.assign({}, file));
+    state.folders = cached.folders.slice();
+    state.cursor = cached.cursor || null;
+  }
+
+  function invalidateDirectory(path) {
+    directoryCache.delete(path);
+  }
+
+  function refreshCurrentDirectory() {
+    invalidateDirectory(state.cwd);
+    return loadDir();
+  }
 
   function formatSize(n) {
     if (n == null) return '';
@@ -158,6 +224,8 @@
     hide(el.loginView);
     show(el.appView);
     loadDir();
+    resumePendingMoves();
+    resumePendingShareMaintenance();
   }
 
   el.loginForm.addEventListener('submit', async (e) => {
@@ -184,6 +252,11 @@
 
   // ---------- 目录浏览 ----------
   async function loadDir(append) {
+    const requestedPath = state.cwd;
+    const requestSequence = ++directoryRequestSequence;
+    if (directoryRequest) directoryRequest.abort();
+    directoryRequest = new AbortController();
+
     try {
       if (append && !state.cursor) return;
       if (!append) {
@@ -191,13 +264,23 @@
         state.searching = false;
         state.query = '';
         el.search.value = '';
+        const cached = directoryCache.get(requestedPath);
+        if (cached) {
+          applyCachedDirectory(cached);
+          renderBreadcrumb();
+          renderList();
+        }
       }
       if (append) {
         el.loadMore.disabled = true;
         el.loadMore.textContent = '加载中…';
       }
       const cursor = append ? '&cursor=' + encodeURIComponent(state.cursor) : '';
-      const d = await api('/api/children?path=' + encodeURIComponent(state.cwd) + cursor);
+      el.fileList.setAttribute('aria-busy', 'true');
+      const d = await api('/api/children?path=' + encodeURIComponent(requestedPath) + cursor, {
+        signal: directoryRequest.signal,
+      });
+      if (requestSequence !== directoryRequestSequence || requestedPath !== state.cwd) return;
       if (append) {
         const fileMap = new Map(state.files.map((f) => [f.key, f]));
         for (const file of d.files || []) fileMap.set(file.key, file);
@@ -208,14 +291,20 @@
         state.folders = d.folders || [];
       }
       state.cursor = d.cursor || null;
+      cacheDirectory(requestedPath);
       renderBreadcrumb();
       renderList();
     } catch (e) {
+      if (e && e.name === 'AbortError') return;
       el.empty.textContent = '加载失败：' + e.message;
       show(el.empty);
     } finally {
-      el.loadMore.disabled = false;
-      el.loadMore.textContent = '加载更多';
+      if (requestSequence === directoryRequestSequence) {
+        directoryRequest = null;
+        el.fileList.removeAttribute('aria-busy');
+        el.loadMore.disabled = false;
+        el.loadMore.textContent = '加载更多';
+      }
     }
   }
 
@@ -228,6 +317,7 @@
         state.query = '';
         state.searching = false;
         el.search.value = '';
+        setCurrentDirectory('');
         loadDir();
       });
       el.breadcrumb.appendChild(root);
@@ -241,19 +331,20 @@
     el.breadcrumb.innerHTML = '';
     const root = document.createElement('a');
     root.textContent = '根目录';
-    root.addEventListener('click', () => { state.cwd = ''; loadDir(); });
+    root.addEventListener('click', () => { setCurrentDirectory(''); loadDir(); });
     el.breadcrumb.appendChild(root);
 
     let acc = '';
     parts.forEach((p) => {
       acc += p + '/';
+      const targetPath = acc;
       const sep = document.createElement('span');
       sep.className = 'sep';
       sep.textContent = '/';
       el.breadcrumb.appendChild(sep);
       const a = document.createElement('a');
       a.textContent = p;
-      a.addEventListener('click', () => { state.cwd = acc; loadDir(); });
+      a.addEventListener('click', () => { setCurrentDirectory(targetPath); loadDir(); });
       el.breadcrumb.appendChild(a);
     });
   }
@@ -274,16 +365,77 @@
     return { type: 'file', emoji: '📄' };
   }
 
+  function resetThumbnailLoading() {
+    thumbnailGeneration += 1;
+    thumbnailQueue.length = 0;
+    thumbnailLoading.forEach((image) => {
+      image.onload = null;
+      image.onerror = null;
+      image.removeAttribute('src');
+    });
+    thumbnailLoading.clear();
+    thumbnailActive = 0;
+    if (thumbnailObserver) thumbnailObserver.disconnect();
+    thumbnailObserver = null;
+  }
+
+  function pumpThumbnailQueue() {
+    const generation = thumbnailGeneration;
+    while (thumbnailActive < 2 && thumbnailQueue.length) {
+      const image = thumbnailQueue.shift();
+      if (!image || !image.isConnected || image.dataset.generation !== String(generation)) continue;
+      const source = image.dataset.src;
+      if (!source) continue;
+      thumbnailActive += 1;
+      thumbnailLoading.add(image);
+      delete image.dataset.src;
+      const finished = () => {
+        image.onload = null;
+        image.onerror = null;
+        thumbnailLoading.delete(image);
+        if (generation !== thumbnailGeneration) return;
+        thumbnailActive = Math.max(0, thumbnailActive - 1);
+        pumpThumbnailQueue();
+      };
+      image.onload = finished;
+      image.onerror = finished;
+      image.src = source;
+    }
+  }
+
+  function observeThumbnails() {
+    const images = el.fileList.querySelectorAll('img.thumb[data-src]');
+    if (!images.length) return;
+    const generation = thumbnailGeneration;
+    if (!('IntersectionObserver' in window)) {
+      Array.from(images).slice(0, 12).forEach((image) => thumbnailQueue.push(image));
+      pumpThumbnailQueue();
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        observer.unobserve(entry.target);
+        if (entry.target.dataset.generation === String(generation)) thumbnailQueue.push(entry.target);
+      });
+      pumpThumbnailQueue();
+    }, { rootMargin: '120px 0px' });
+    thumbnailObserver = observer;
+    images.forEach((image) => observer.observe(image));
+  }
+
   function renderList() {
     const folders = state.folders;
     const files = state.files;
+    const fragment = document.createDocumentFragment();
 
-    el.fileList.innerHTML = '';
+    resetThumbnailLoading();
     el.fileList.classList.toggle('grid-view', state.view === 'grid');
     el.btnView.textContent = state.view === 'grid' ? '列表' : '网格';
     if (state.cursor) show(el.loadMore);
     else hide(el.loadMore);
     if (!folders.length && !files.length) {
+      el.fileList.replaceChildren();
       show(el.empty);
       el.empty.textContent = state.searching ? '没有找到匹配的文件' : '这里还没有文件';
       return;
@@ -299,13 +451,17 @@
       row.dataset.name = name;
       const selected = state.selected.has(f);
       if (selected) row.classList.add('selected');
+      if (state.pending.has(f)) {
+        row.classList.add('pending');
+        row.dataset.pending = '1';
+      }
       row.innerHTML =
         '<input class="row-select" type="checkbox" aria-label="选择文件夹"' + (selected ? ' checked' : '') + ' />' +
         '<div class="row-main"><span class="icon">📁</span><span class="name"></span><span class="meta"></span></div>' +
         '<button class="row-more" title="更多">⋯</button>';
       row.querySelector('.name').textContent = name;
       row.querySelector('.meta').textContent = state.searching ? parentOf(f) : '';
-      el.fileList.appendChild(row);
+      fragment.appendChild(row);
     });
 
     files.forEach((f) => {
@@ -317,9 +473,13 @@
       row.dataset.name = f.name;
       const selected = state.selected.has(f.key);
       if (selected) row.classList.add('selected');
+      if (state.pending.has(f.key)) {
+        row.classList.add('pending');
+        row.dataset.pending = '1';
+      }
       let iconHtml;
-      if (ic.type === 'image') {
-        iconHtml = '<img class="thumb" loading="lazy" src="/api/raw?path=' + encodeURIComponent(f.key) + '&thumb=1" alt="" />';
+      if (ic.type === 'image' && state.view === 'grid') {
+        iconHtml = '<img class="thumb" data-generation="' + thumbnailGeneration + '" data-src="/api/thumbnail?path=' + encodeURIComponent(f.key) + '" alt="" />';
       } else {
         iconHtml = '<span class="icon">' + ic.emoji + '</span>';
       }
@@ -333,8 +493,10 @@
       const location = state.searching ? parentOf(f.key) : '';
       row.querySelector('.meta').textContent =
         formatSize(f.size) + (uploadedAt ? ' · 上传于 ' + uploadedAt : '') + (location ? ' · ' + location : '');
-      el.fileList.appendChild(row);
+      fragment.appendChild(row);
     });
+    el.fileList.replaceChildren(fragment);
+    observeThumbnails();
   }
 
   el.fileList.addEventListener('click', (e) => {
@@ -342,6 +504,10 @@
     const checkbox = e.target.closest('.row-select');
     const row = e.target.closest('.row');
     if (!row) return;
+    if (row.dataset.pending === '1') {
+      notify('该项目正在处理中，请稍候');
+      return;
+    }
     const path = row.dataset.path;
     if (checkbox) {
       e.stopPropagation();
@@ -355,7 +521,7 @@
       return;
     }
     if (row.dataset.kind === 'folder') {
-      state.cwd = path;
+      setCurrentDirectory(path);
       state.query = '';
       state.searching = false;
       el.search.value = '';
@@ -395,6 +561,10 @@
     const row = e.target.closest('.row');
     if (!row) return;
     e.preventDefault();
+    if (row.dataset.pending === '1') {
+      notify('该项目正在处理中，请稍候');
+      return;
+    }
     openCtxMenu(e, row.dataset.kind, row.dataset.path, row.dataset.name);
   });
 
@@ -455,6 +625,57 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  async function maintainSharePaths(from, to, isFolder, mode) {
+    let cursor = null;
+    do {
+      const result = await api('/api/shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          op: 'maintain-path',
+          from,
+          to: to || null,
+          isFolder,
+          mode,
+          cursor,
+        }),
+      });
+      cursor = result.cursor || null;
+    } while (cursor);
+  }
+
+  function queueShareMaintenance(task, storageKey) {
+    const key = storageKey || ('cloud-drive-share-maintenance:' + randomOperationId());
+    if (!storageKey) {
+      try { localStorage.setItem(key, JSON.stringify(Object.assign({ createdAt: Date.now() }, task))); } catch (error) {}
+    }
+    shareMaintenanceChain = shareMaintenanceChain
+      .catch(() => {})
+      .then(() => maintainSharePaths(task.from, task.to, task.isFolder, task.mode))
+      .then(() => { try { localStorage.removeItem(key); } catch (error) {} })
+      .catch((error) => {
+        notify('文件操作已完成，但分享链接同步失败：' + error.message);
+      });
+  }
+
+  function continueShareMaintenance(from, to, isFolder, mode) {
+    queueShareMaintenance({ from, to, isFolder, mode });
+  }
+
+  function resumePendingShareMaintenance() {
+    const tasks = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key || !key.startsWith('cloud-drive-share-maintenance:')) continue;
+      try {
+        const task = JSON.parse(localStorage.getItem(key) || 'null');
+        if (task && task.from && task.mode) tasks.push({ key, task });
+      } catch (error) {}
+    }
+    tasks.sort((a, b) => (a.task.createdAt || 0) - (b.task.createdAt || 0));
+    tasks.forEach((item) => queueShareMaintenance(item.task, item.key));
+  }
+
   async function runMove(from, to, label) {
     const storageKey = 'cloud-drive-move:' + from;
     let saved = null;
@@ -495,7 +716,40 @@
         body: JSON.stringify({ moveId: result.moveId, ack: true }),
       }).catch(() => {});
     }
+    continueShareMaintenance(from, to, from.endsWith('/'), 'rewrite');
     if (announced) notify('「' + label + '」移动完成，共处理 ' + result.moved + ' 个对象');
+  }
+
+  async function resumePendingMoves() {
+    if (recoveringMoves) return;
+    const pending = [];
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (!key || !key.startsWith('cloud-drive-move:')) continue;
+      try {
+        const value = JSON.parse(sessionStorage.getItem(key) || 'null');
+        if (value && value.from && value.to && value.id) pending.push(value);
+      } catch (error) {}
+    }
+    if (!pending.length) return;
+    recoveringMoves = true;
+    try {
+      for (const operation of pending) {
+        const label = basename(operation.from);
+        if (!window.confirm('检测到「' + label + '」有未完成的移动/重命名任务，现在继续吗？')) continue;
+        try {
+          await runMove(operation.from, operation.to, label);
+          invalidateDirectory(parentOf(operation.from));
+          invalidateDirectory(parentOf(operation.to));
+          notify('已继续完成「' + label + '」的移动任务');
+        } catch (error) {
+          alert('继续移动失败：' + error.message);
+        }
+      }
+      if (!state.searching) await refreshCurrentDirectory();
+    } finally {
+      recoveringMoves = false;
+    }
   }
 
   async function trashItem(item, existingId) {
@@ -521,6 +775,7 @@
       }
     }
     sessionStorage.removeItem(storageKey);
+    continueShareMaintenance(item.path, null, item.kind === 'folder', 'revoke');
     if (announced) notify('「' + item.name + '」已移到回收站');
   }
 
@@ -547,19 +802,107 @@
     if (!name) return;
     try {
       await api('/api/write?path=' + encodeURIComponent(state.cwd + name) + '&op=mkdir', { method: 'PUT' });
-      loadDir();
+      refreshCurrentDirectory();
     } catch (e) { alert('新建失败：' + e.message); }
   }
 
+  function beginOptimisticRename(kind, from, to, newName) {
+    const view = { cwd: state.cwd, searching: state.searching, query: state.query };
+    const previous = {
+      files: state.files.map((file) => Object.assign({}, file)),
+      folders: state.folders.slice(),
+      selected: new Map(state.selected),
+    };
+
+    const pendingTargets = new Set([to]);
+    if (kind === 'folder') {
+      state.folders = state.folders.map((path) => {
+        if (path !== from && !path.startsWith(from)) return path;
+        const next = to + path.slice(from.length);
+        pendingTargets.add(next);
+        return next;
+      });
+      state.files = state.files.map((file) => {
+        if (!file.key.startsWith(from)) return file;
+        const key = to + file.key.slice(from.length);
+        pendingTargets.add(key);
+        return Object.assign({}, file, { key });
+      });
+    } else {
+      state.files = state.files.map((file) => file.key === from
+        ? Object.assign({}, file, { key: to, name: newName })
+        : file);
+    }
+
+    if (kind === 'folder') {
+      const nextSelected = new Map();
+      state.selected.forEach((item, selectedPath) => {
+        if (selectedPath === from || selectedPath.startsWith(from)) {
+          const path = to + selectedPath.slice(from.length);
+          nextSelected.set(path, Object.assign({}, item, {
+            path,
+            name: selectedPath === from ? newName : item.name,
+          }));
+        } else {
+          nextSelected.set(selectedPath, item);
+        }
+      });
+      state.selected = nextSelected;
+      updateSelectionBar();
+    } else if (state.selected.has(from)) {
+      const selected = Object.assign({}, state.selected.get(from), { path: to, name: newName });
+      state.selected.delete(from);
+      state.selected.set(to, selected);
+      updateSelectionBar();
+    }
+
+    state.pending.delete(from);
+    pendingTargets.forEach((path) => state.pending.add(path));
+    invalidateDirectory(parentOf(from));
+    invalidateDirectory(parentOf(to));
+    renderList();
+
+    const isSameView = () => state.cwd === view.cwd && state.searching === view.searching && state.query === view.query;
+    return {
+      complete() {
+        pendingTargets.forEach((path) => state.pending.delete(path));
+        if (!isSameView()) return;
+        if (!state.searching) cacheDirectory(state.cwd);
+        renderList();
+      },
+      rollback() {
+        pendingTargets.forEach((path) => state.pending.delete(path));
+        if (!isSameView()) return;
+        state.files = previous.files;
+        state.folders = previous.folders;
+        state.selected = previous.selected;
+        updateSelectionBar();
+        renderList();
+      },
+    };
+  }
+
   async function rename(kind, path, name) {
-    const newName = window.prompt('重命名为', name);
+    const input = window.prompt('重命名为', name);
+    if (input === null) return;
+    const newName = input.trim();
     if (!newName || newName === name) return;
+    if (newName === '.' || newName === '..' || /[\\/]/.test(newName)) {
+      alert('名称不能包含 / 或 \\，也不能是 . 或 ..');
+      return;
+    }
     const isFolder = kind === 'folder';
     const to = parentOf(path) + newName + (isFolder ? '/' : '');
+    const optimistic = beginOptimisticRename(kind, path, to, newName);
+    notify('正在将「' + name + '」重命名为「' + newName + '」…');
     try {
       await runMove(path, to, name);
-      loadDir();
-    } catch (e) { alert('重命名失败：' + e.message); }
+      optimistic.complete();
+      notify('已重命名为「' + newName + '」');
+    } catch (e) {
+      optimistic.rollback();
+      alert('重命名失败：' + e.message);
+    }
   }
 
   async function move(kind, path, name) {
@@ -571,7 +914,7 @@
     const to = dir + name + (isFolder ? '/' : '');
     try {
       await runMove(path, to, name);
-      loadDir();
+      refreshCurrentDirectory();
     } catch (e) { alert('移动失败：' + e.message); }
   }
 
@@ -579,7 +922,7 @@
     if (!window.confirm('将「' + basename(path) + '」移到回收站吗？' + (kind === 'folder' ? '（包含其中所有内容）' : ''))) return;
     try {
       await trashItem({ kind, path, name: basename(path) });
-      loadDir();
+      refreshCurrentDirectory();
     } catch (e) { alert('移到回收站失败：' + e.message); }
   }
 
@@ -601,7 +944,7 @@
     }
     el.selectionMove.disabled = false;
     clearSelection(false);
-    await loadDir();
+    await refreshCurrentDirectory();
     if (failures.length) alert('部分项目移动失败：\n' + failures.join('\n'));
     else notify('批量移动完成');
   });
@@ -617,7 +960,7 @@
     }
     el.selectionDelete.disabled = false;
     clearSelection(false);
-    await loadDir();
+    await refreshCurrentDirectory();
     if (failures.length) alert('部分项目移入回收站失败：\n' + failures.join('\n'));
     else notify('已批量移到回收站');
   });
@@ -691,6 +1034,10 @@
   });
 
   async function uploadOne(path, file) {
+    if (file.size > MAX_OBJECT_SIZE) {
+      alert('上传失败：单个文件超过 R2 的对象大小上限');
+      return;
+    }
     const control = {
       name: file.name,
       multipart: file.size >= CHUNK,
@@ -780,15 +1127,20 @@
     const init = await cr.json();
     const uploadId = init.uploadId;
     const uploadPath = init.key;
-    if (!uploadId || !uploadPath) throw new Error('初始化分片上传返回的数据不完整');
+    const reservationId = init.reservationId;
+    if (!uploadId || !uploadPath || !reservationId) throw new Error('初始化分片上传返回的数据不完整');
 
     try {
       const parts = [];
       let done = 0;
       let partNumber = 1;
-      for (let i = 0; i < file.size; i += CHUNK, partNumber++) {
-        const chunk = file.slice(i, Math.min(i + CHUNK, file.size));
-        const partUrl = '/api/write?path=' + encodeURIComponent(uploadPath) + '&uploadId=' + uploadId + '&partNumber=' + partNumber;
+      const partSize = Math.max(CHUNK, Math.ceil(file.size / 10000 / (1024 * 1024)) * 1024 * 1024);
+      for (let i = 0; i < file.size; i += partSize, partNumber++) {
+        const chunk = file.slice(i, Math.min(i + partSize, file.size));
+        const partUrl = '/api/write?path=' + encodeURIComponent(uploadPath) +
+          '&uploadId=' + encodeURIComponent(uploadId) +
+          '&reservationId=' + encodeURIComponent(reservationId) +
+          '&partNumber=' + partNumber;
         const pr = await uploadPartWithRetry(partUrl, chunk, partNumber, control);
         const etag = pr.headers.get('etag');
         if (!etag) throw new Error('分片上传未返回 ETag');
@@ -799,7 +1151,9 @@
 
       await waitWhilePaused(control);
       control.controller = new AbortController();
-      const fin = await fetch('/api/write?path=' + encodeURIComponent(uploadPath) + '&uploadId=' + uploadId, {
+      const fin = await fetch('/api/write?path=' + encodeURIComponent(uploadPath) +
+        '&uploadId=' + encodeURIComponent(uploadId) +
+        '&reservationId=' + encodeURIComponent(reservationId), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ parts }),
@@ -814,17 +1168,30 @@
       };
     } catch (e) {
       try {
-        await fetch('/api/write?path=' + encodeURIComponent(uploadPath) + '&uploadId=' + uploadId, { method: 'DELETE' });
+        await fetch('/api/write?path=' + encodeURIComponent(uploadPath) +
+          '&uploadId=' + encodeURIComponent(uploadId) +
+          '&reservationId=' + encodeURIComponent(reservationId), { method: 'DELETE' });
       } catch (abortError) {}
       throw e;
     }
   }
 
   async function uploadFiles(files) {
-    for (const file of Array.from(files)) {
-      await uploadOne(state.cwd + file.name, file);
+    if (uploadBatchActive) {
+      notify('已有一批文件正在上传，请等待完成后再选择');
+      return;
     }
-    loadDir();
+    const uploadDirectory = state.cwd;
+    uploadBatchActive = true;
+    try {
+      for (const file of Array.from(files)) {
+        await uploadOne(uploadDirectory + file.name, file);
+      }
+    } finally {
+      uploadBatchActive = false;
+      invalidateDirectory(uploadDirectory);
+      if (!state.searching && state.cwd === uploadDirectory) await loadDir();
+    }
   }
 
   document.getElementById('btn-upload').addEventListener('click', () => el.fileInput.click());
@@ -858,13 +1225,18 @@
       state.folders = [];
     }
     state.searching = true;
+    if (searchRequest) searchRequest.abort();
+    searchRequest = new AbortController();
+    const requestSequence = ++searchRequestSequence;
     el.loadMore.disabled = true;
     el.loadMore.textContent = '搜索中…';
     const requestedQuery = query;
     try {
       const cursor = append && state.cursor ? '&cursor=' + encodeURIComponent(state.cursor) : '';
-      const result = await api('/api/search?q=' + encodeURIComponent(query) + cursor);
-      if (state.query.trim() !== requestedQuery) return;
+      const result = await api('/api/search?q=' + encodeURIComponent(query) + cursor, {
+        signal: searchRequest.signal,
+      });
+      if (requestSequence !== searchRequestSequence || state.query.trim() !== requestedQuery) return;
       if (append) {
         const fileMap = new Map(state.files.map((f) => [f.key, f]));
         for (const file of result.files || []) fileMap.set(file.key, file);
@@ -878,17 +1250,26 @@
       renderBreadcrumb();
       renderList();
     } catch (e) {
+      if (e && e.name === 'AbortError') return;
       el.empty.textContent = '搜索失败：' + e.message;
       show(el.empty);
     } finally {
-      el.loadMore.disabled = false;
-      el.loadMore.textContent = '继续搜索';
+      if (requestSequence === searchRequestSequence) {
+        searchRequest = null;
+        el.loadMore.disabled = false;
+        el.loadMore.textContent = '继续搜索';
+      }
     }
   }
 
   el.search.addEventListener('input', () => {
     if (searchTimer) clearTimeout(searchTimer);
     state.query = el.search.value;
+    if (searchRequest) {
+      searchRequest.abort();
+      searchRequest = null;
+    }
+    searchRequestSequence += 1;
     const query = state.query.trim();
     if (!query) {
       state.searching = false;
@@ -896,6 +1277,11 @@
       loadDir();
       return;
     }
+    if (directoryRequest) {
+      directoryRequest.abort();
+      directoryRequest = null;
+    }
+    directoryRequestSequence += 1;
     if (query.length < 2) {
       state.searching = true;
       state.files = [];
@@ -1007,19 +1393,57 @@
 
   document.getElementById('btn-shares').addEventListener('click', openShares);
   el.sharesClose.addEventListener('click', () => hide(el.sharesDialog));
+  el.sharesLoadMore.addEventListener('click', () => loadSharesPage(true));
+  el.sharesRevokeAll.addEventListener('click', async () => {
+    if (!shareRecords.length) return;
+    if (!window.confirm('确定撤销全部分享链接吗？撤销后这些链接将立即失效。')) return;
+    el.sharesRevokeAll.disabled = true;
+    el.sharesRevokeAll.textContent = '正在撤销…';
+    try {
+      await shareMaintenanceChain.catch(() => {});
+      const result = await api('/api/shares?all=1', { method: 'DELETE' });
+      shareRecords = [];
+      sharesCursor = null;
+      renderShares([]);
+      notify('已撤销全部分享，共 ' + (result.deleted || 0) + ' 个');
+    } catch (e) {
+      alert('撤销全部分享失败：' + e.message);
+    } finally {
+      el.sharesRevokeAll.disabled = false;
+      el.sharesRevokeAll.textContent = '撤销全部分享';
+    }
+  });
 
   async function openShares() {
     show(el.sharesDialog);
+    shareRecords = [];
+    sharesCursor = null;
+    el.sharesRevokeAll.hidden = true;
+    el.sharesLoadMore.hidden = true;
     el.sharesList.innerHTML = '<div class="muted">加载中…</div>';
+    await shareMaintenanceChain.catch(() => {});
+    await loadSharesPage(false);
+  }
+
+  async function loadSharesPage(append) {
+    el.sharesLoadMore.disabled = true;
     try {
-      const list = await api('/api/shares');
-      renderShares(list);
+      const cursor = append && sharesCursor ? '?cursor=' + encodeURIComponent(sharesCursor) : '';
+      const page = await api('/api/shares' + cursor);
+      shareRecords = append ? shareRecords.concat(page.items || []) : (page.items || []);
+      sharesCursor = page.cursor || null;
+      renderShares(shareRecords);
     } catch (e) {
-      el.sharesList.innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+      if (!append) el.sharesList.innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+      else alert('加载更多分享失败：' + e.message);
+    } finally {
+      el.sharesLoadMore.disabled = false;
     }
   }
 
   function renderShares(list) {
+    el.sharesRevokeAll.hidden = list.length === 0;
+    el.sharesLoadMore.hidden = !sharesCursor;
     if (!list.length) {
       el.sharesList.innerHTML = '<div class="muted">还没有创建过分享</div>';
       return;
@@ -1050,8 +1474,10 @@
       });
       item.querySelector('[data-revoke]').addEventListener('click', async () => {
         if (!window.confirm('撤销该分享链接？')) return;
+        await shareMaintenanceChain.catch(() => {});
         await api('/api/shares?id=' + encodeURIComponent(s.id), { method: 'DELETE' });
-        openShares();
+        shareRecords = shareRecords.filter((record) => record.id !== s.id);
+        renderShares(shareRecords);
       });
       el.sharesList.appendChild(item);
     });
@@ -1060,19 +1486,35 @@
   // ---------- 回收站 ----------
   el.btnTrash.addEventListener('click', openTrash);
   el.trashClose.addEventListener('click', () => hide(el.trashDialog));
+  el.trashLoadMore.addEventListener('click', () => loadTrashPage(true));
 
   async function openTrash() {
     show(el.trashDialog);
+    trashRecords = [];
+    trashCursor = null;
+    el.trashLoadMore.hidden = true;
     el.trashList.innerHTML = '<div class="muted">加载中…</div>';
+    await loadTrashPage(false);
+  }
+
+  async function loadTrashPage(append) {
+    el.trashLoadMore.disabled = true;
     try {
-      const records = await api('/api/trash');
-      renderTrash(records);
+      const cursor = append && trashCursor ? '?cursor=' + encodeURIComponent(trashCursor) : '';
+      const page = await api('/api/trash' + cursor);
+      trashRecords = append ? trashRecords.concat(page.items || []) : (page.items || []);
+      trashCursor = page.cursor || null;
+      renderTrash(trashRecords);
     } catch (e) {
-      el.trashList.innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+      if (!append) el.trashList.innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
+      else alert('加载更多回收站记录失败：' + e.message);
+    } finally {
+      el.trashLoadMore.disabled = false;
     }
   }
 
   function renderTrash(records) {
+    el.trashLoadMore.hidden = !trashCursor;
     if (!records.length) {
       el.trashList.innerHTML = '<div class="muted">回收站为空</div>';
       return;
@@ -1103,7 +1545,7 @@
             await restoreTrashItem(record);
             await openTrash();
             if (state.searching) await searchDrive(false);
-            else await loadDir();
+            else await refreshCurrentDirectory();
           } catch (e) {
             alert('恢复失败：' + e.message);
             restore.disabled = false;

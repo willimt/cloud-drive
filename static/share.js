@@ -84,8 +84,8 @@
     const r = await getJSON('/api/share/' + encodeURIComponent(id) + '/list?path=' + encodeURIComponent(state.rel) + cursor);
     if (r.status !== 200) { showMessage(r.data.error || '加载失败'); return; }
     if (append) {
-      const fileMap = new Map(state.files.map((f) => [f.path, f]));
-      for (const file of r.data.files || []) fileMap.set(file.path, file);
+      const fileMap = new Map(state.files.map((f) => [f.rel, f]));
+      for (const file of r.data.files || []) fileMap.set(file.rel, file);
       state.files = Array.from(fileMap.values());
       state.folders = Array.from(new Set(state.folders.concat(r.data.folders || [])));
     } else {
@@ -121,7 +121,7 @@
       rows += '<div class="row" data-file="' + esc(f.rel) + '">' +
         '<div class="row-main"><span class="icon">📄</span><span class="name">' + esc(f.name) + '</span>' +
         '<span class="meta">' + fmtSize(f.size) + (uploadedAt ? ' · 上传于 ' + uploadedAt : '') + '</span></div>' +
-        '<a class="btn" href="/api/raw?path=' + encodeURIComponent(f.path) + '&dl=1">下载</a></div>';
+        '<a class="btn" href="/api/share/' + encodeURIComponent(id) + '/raw?path=' + encodeURIComponent(f.rel) + '&dl=1">下载</a></div>';
     });
 
     root.innerHTML =
@@ -153,7 +153,7 @@
   }
 
   function preview(f) {
-    const url = '/api/raw?path=' + encodeURIComponent(f.path);
+    const url = '/api/share/' + encodeURIComponent(id) + '/raw?path=' + encodeURIComponent(f.rel);
     const name = (f.name || '').toLowerCase();
     const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name);
     const isVideo = /\.(mp4|webm|mov|m4v)$/i.test(name);
@@ -171,9 +171,8 @@
   }
 
   function renderFile() {
-    const abs = state.info.root;
     const name = state.info.name;
-    const url = '/api/raw?path=' + encodeURIComponent(abs);
+    const url = '/api/share/' + encodeURIComponent(id) + '/raw';
     const isImg = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(name || '');
     const isVideo = /\.(mp4|webm|mov|m4v)$/i.test(name || '');
     let media = '';

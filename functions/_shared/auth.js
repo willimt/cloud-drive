@@ -57,32 +57,37 @@ async function hmac(keyStr, message) {
 export function timingSafeEqual(a, b) {
   const ba = enc.encode(String(a));
   const bb = enc.encode(String(b));
-  if (ba.length !== bb.length) return false;
-  let d = 0;
-  for (let i = 0; i < ba.length; i++) d |= ba[i] ^ bb[i];
+  const length = Math.max(ba.length, bb.length);
+  let d = ba.length ^ bb.length;
+  for (let i = 0; i < length; i++) d |= (ba[i] || 0) ^ (bb[i] || 0);
   return d === 0;
 }
 
 function secret(env) {
-  return (env && (env.SESSION_SECRET || env.AUTH_PASSWORD)) || '';
+  const value = env && (env.SESSION_SECRET || env.AUTH_PASSWORD);
+  return value ? String(value) : null;
 }
 
 // ---------- 令牌 ----------
 export async function signToken(payload, env, ttlMs) {
+  const signingSecret = secret(env);
+  if (!signingSecret) throw new Error('服务端未配置 SESSION_SECRET 或 AUTH_PASSWORD');
   const exp = Date.now() + ttlMs;
   const data = Object.assign({}, payload, { exp });
   const body = b64url(enc.encode(JSON.stringify(data)));
-  const sig = b64url(await hmac(secret(env), body));
+  const sig = b64url(await hmac(signingSecret, body));
   return body + '.' + sig;
 }
 
 export async function verifyToken(token, env) {
   if (!token) return null;
+  const signingSecret = secret(env);
+  if (!signingSecret) return null;
   const i = token.lastIndexOf('.');
   if (i < 0) return null;
   const body = token.slice(0, i);
   const sig = token.slice(i + 1);
-  const expect = b64url(await hmac(secret(env), body));
+  const expect = b64url(await hmac(signingSecret, body));
   if (!timingSafeEqual(sig, expect)) return null;
   try {
     const data = JSON.parse(dec.decode(unb64url(body)));
@@ -134,9 +139,29 @@ export async function getOwnerSession(request, env) {
 
 // 分享会话令牌校验（只校验令牌本身，不做分享记录是否过期判断）
 export async function getShareToken(request, env, id) {
+  const tokens = await getShareTokens(request, env, id);
+  return tokens[0] || null;
+}
+
+export async function getShareTokens(request, env, id) {
   const cookies = parseCookies(request);
-  const payload = await verifyToken(cookies.fd_share, env);
-  if (!payload || payload.type !== 'share') return null;
-  if (id && payload.sid !== id) return null;
-  return payload;
+  const candidates = [];
+  if (id && cookies['fd_share_' + id]) candidates.push(cookies['fd_share_' + id]);
+  if (cookies.fd_share) candidates.push(cookies.fd_share); // 兼容旧会话
+  if (!id) {
+    for (const [name, token] of Object.entries(cookies)) {
+      if (name.startsWith('fd_share_')) candidates.push(token);
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const token of candidates) {
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    const payload = await verifyToken(token, env);
+    if (!payload || payload.type !== 'share') continue;
+    if (id && payload.sid !== id) continue;
+    out.push(payload);
+  }
+  return out;
 }

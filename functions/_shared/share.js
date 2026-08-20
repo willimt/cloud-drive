@@ -1,6 +1,7 @@
 // 分享记录：存储在 R2 的 _$system$/shares/{id}.json，无需额外绑定 KV/D1
 import { SYSTEM } from './bucket.js';
 import { randomHex, bytesToHex, hexToBytes, timingSafeEqual } from './auth.js';
+import { mapWithConcurrency } from './concurrency.js';
 
 const enc = new TextEncoder();
 
@@ -12,7 +13,8 @@ export async function getShare(bucket, id) {
   try {
     const obj = await bucket.get(shareKey(id));
     if (!obj) return null;
-    return JSON.parse(await obj.text());
+    const share = JSON.parse(await obj.text());
+    return share.revokedAt ? null : share;
   } catch (e) {
     return null;
   }
@@ -28,18 +30,75 @@ export async function deleteShare(bucket, id) {
   await bucket.delete(shareKey(id));
 }
 
+export async function deleteAllShares(bucket) {
+  let deleted = 0;
+  while (true) {
+    const listed = await bucket.list({ prefix: SYSTEM + 'shares/', limit: 1000 });
+    const keys = (listed.objects || []).map((object) => object.key);
+    if (!keys.length) return deleted;
+    await bucket.delete(keys);
+    deleted += keys.length;
+  }
+}
+
+export async function listSharesPage(bucket, cursor, limit = 100) {
+  const pageLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+  const res = await bucket.list({ prefix: SYSTEM + 'shares/', cursor: cursor || undefined, limit: pageLimit });
+  const loaded = await mapWithConcurrency(res.objects || [], 6, async (object) => {
+      try {
+        const value = await bucket.get(object.key);
+        return value ? JSON.parse(await value.text()) : null;
+      } catch (e) {
+        return null;
+      }
+  });
+  return {
+    items: loaded.filter((share) => share && !share.revokedAt),
+    cursor: res.truncated ? res.cursor : null,
+  };
+}
+
+export async function maintainSharesForPathPage(bucket, options) {
+  const from = String(options.from || '');
+  const to = String(options.to || '');
+  const isFolder = !!options.isFolder;
+  const mode = options.mode === 'rewrite' ? 'rewrite' : 'revoke';
+  const res = await bucket.list({
+    prefix: SYSTEM + 'shares/',
+    cursor: options.cursor || undefined,
+    limit: 100,
+  });
+  let changed = 0;
+  await mapWithConcurrency(res.objects || [], 6, async (object) => {
+    const value = await bucket.get(object.key);
+    if (!value) return;
+    let share;
+    try { share = JSON.parse(await value.text()); } catch (error) { return; }
+    if (!share || share.revokedAt) return;
+    const affected = share.path === from || (isFolder && share.path.startsWith(from));
+    if (!affected) return;
+    if (mode === 'rewrite') {
+      share.path = to + share.path.slice(from.length);
+      share.name = share.path.replace(/\/+$/, '').split('/').pop() || share.name;
+    } else {
+      share.revokedAt = Date.now();
+    }
+    await putShare(bucket, share);
+    changed += 1;
+  });
+  return {
+    changed,
+    cursor: res.truncated ? res.cursor : null,
+  };
+}
+
 export async function listShares(bucket) {
   const out = [];
-  let cursor;
+  let cursor = null;
   do {
-    const res = await bucket.list({ prefix: SYSTEM + 'shares/', cursor });
-    for (const o of res.objects || []) {
-      try {
-        const obj = await bucket.get(o.key);
-        out.push(JSON.parse(await obj.text()));
-      } catch (e) {}
-    }
-    cursor = res.truncated ? res.cursor : undefined;
+    const page = await listSharesPage(bucket, cursor, 100);
+    out.push(...page.items);
+    cursor = page.cursor;
   } while (cursor);
   return out;
 }
