@@ -3,7 +3,6 @@ import {
   json,
   parsePath,
   deletePrefix,
-  copyObjectIfAbsent,
   putObjectIfAbsent,
 } from '../_shared/bucket.js';
 import { getOwnerSession, randomHex } from '../_shared/auth.js';
@@ -243,19 +242,9 @@ export async function onRequestPost(context) {
     const to = toChecked.value;
     if (from === to) return json({ error: '源路径和目标路径相同' }, 400);
     if (isFolder && to.startsWith(from)) return json({ error: '不能移动到自身或其子目录' }, 400);
-    if (!(await userPathExists(env.BUCKET, from, isFolder))) return json({ error: '源文件或文件夹不存在' }, 404);
-    if (await visiblePathExists(env.BUCKET, to)) {
-      if (!isFolder && moveId) {
-        const existing = await env.BUCKET.head(to);
-        const metadata = existing && existing.customMetadata;
-        if (metadata && metadata.fdMoveId === moveId && metadata.fdMoveSource === from) {
-          await env.BUCKET.delete(from);
-          return json({ ok: true, done: true, moveId, moved: 1 });
-        }
-      }
-      return json({ error: '目标位置已有同名文件或文件夹' }, 409);
-    }
     if (isFolder) {
+      if (!(await userPathExists(env.BUCKET, from, true))) return json({ error: '源文件或文件夹不存在' }, 404);
+      if (await visiblePathExists(env.BUCKET, to)) return json({ error: '目标位置已有同名文件或文件夹' }, 409);
       if (!moveId) return json({ error: '文件夹移动缺少任务 ID' }, 400);
       const operation = await createMoveOperation(env.BUCKET, moveId, from, to);
       let processed;
@@ -272,16 +261,52 @@ export async function onRequestPost(context) {
         return json({ error: '源路径或目标路径正在被其他操作处理' }, 409);
       }
       try {
-        if (await visiblePathExists(env.BUCKET, to)) return json({ error: '目标位置已有同名文件或文件夹' }, 409);
-        const copied = await copyObjectIfAbsent(env.BUCKET, from, to, moveId ? {
-          fdMoveId: moveId,
-          fdMoveSource: from,
-        } : {});
+        // These independent R2 reads used to run serially (and several were
+        // duplicated). Running them together removes most rename setup delay.
+        const [source, existing, folderListing] = await Promise.all([
+          env.BUCKET.get(from),
+          env.BUCKET.head(to),
+          env.BUCKET.list({ prefix: to.replace(/\/+$/, '') + '/', limit: 1 }),
+        ]);
+        const metadata = existing && existing.customMetadata;
+        const sameCompletedCopy = !!(
+          moveId && metadata && metadata.fdMoveId === moveId && metadata.fdMoveSource === from
+        );
+        if (!source) {
+          if (sameCompletedCopy) return json({ ok: true, done: true, moveId, moved: 1 });
+          return json({ error: '源文件或文件夹不存在' }, 404);
+        }
+        const cancelSource = async () => {
+          if (source.body && typeof source.body.cancel === 'function') {
+            try { await source.body.cancel(); } catch (error) {}
+          }
+        };
+        const folderExists = !!(
+          (folderListing.objects && folderListing.objects.length) ||
+          (folderListing.delimitedPrefixes && folderListing.delimitedPrefixes.length)
+        );
+        if ((existing && !sameCompletedCopy) || folderExists) {
+          await cancelSource();
+          return json({ error: '目标位置已有同名文件或文件夹' }, 409);
+        }
+        if (sameCompletedCopy) {
+          await cancelSource();
+          await env.BUCKET.delete(from);
+          return json({ ok: true, done: true, moveId, moved: 1 });
+        }
+        const copied = await putObjectIfAbsent(env.BUCKET, to, source.body, {
+          httpMetadata: source.httpMetadata,
+          customMetadata: Object.assign({}, source.customMetadata || {}, moveId ? {
+            fdMoveId: moveId,
+            fdMoveSource: from,
+          } : {}),
+        });
         if (!copied) {
-          const existing = await env.BUCKET.head(to);
-          const metadata = existing && existing.customMetadata;
-          const sameCompletedCopy = moveId && metadata && metadata.fdMoveId === moveId && metadata.fdMoveSource === from;
-          if (!sameCompletedCopy) {
+          await cancelSource();
+          const raced = await env.BUCKET.head(to);
+          const racedMetadata = raced && raced.customMetadata;
+          const sameRacedCopy = moveId && racedMetadata && racedMetadata.fdMoveId === moveId && racedMetadata.fdMoveSource === from;
+          if (!sameRacedCopy) {
             return json({ error: '目标位置已被其他操作占用，未覆盖原文件' }, 409);
           }
         }

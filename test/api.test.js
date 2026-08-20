@@ -247,3 +247,104 @@ test('share management is paginated and rewrites moved paths', async () => {
   assert.equal(changed, 205);
   assert.ok((await listShares(bucket)).every((share) => share.path.startsWith('new/')));
 });
+
+test('share management lists metadata-backed records without fetching every body', async () => {
+  class CountingBucket extends MockR2Bucket {
+    constructor() {
+      super();
+      this.shareGets = 0;
+    }
+
+    async get(key, options) {
+      if (key.startsWith('_$system$/shares/')) this.shareGets += 1;
+      return super.get(key, options);
+    }
+  }
+
+  const bucket = new CountingBucket();
+  const env = { AUTH_PASSWORD: 'owner-secret', BUCKET: bucket };
+  for (let index = 0; index < 10; index += 1) {
+    await putShare(bucket, {
+      id: 'fast-' + index,
+      path: 'files/file-' + index + '.txt',
+      name: 'file-' + index + '.txt',
+      isFolder: false,
+      passwordHash: index === 0 ? 'test-hash' : null,
+      salt: null,
+      expiresAt: null,
+      createdAt: Date.now(),
+    });
+  }
+  const token = await signToken({ type: 'owner' }, env, 60_000);
+  const response = await getShares({
+    env,
+    request: new Request('http://localhost/api/shares?limit=30', {
+      headers: { Cookie: 'fd_session=' + token },
+    }),
+  });
+  const result = await response.json();
+  assert.equal(result.items.length, 10);
+  assert.equal(result.items.find((item) => item.id === 'fast-0').needsPassword, true);
+  assert.equal(bucket.shareGets, 0);
+});
+
+test('listing upgrades legacy share records for faster subsequent requests', async () => {
+  const bucket = new MockR2Bucket();
+  const env = { AUTH_PASSWORD: 'owner-secret', BUCKET: bucket };
+  const legacy = {
+    id: 'legacy-share',
+    path: 'legacy.txt',
+    name: 'legacy.txt',
+    isFolder: false,
+    passwordHash: null,
+    salt: null,
+    expiresAt: null,
+    createdAt: Date.now(),
+  };
+  await bucket.put('_$system$/shares/legacy-share.json', JSON.stringify(legacy));
+  const token = await signToken({ type: 'owner' }, env, 60_000);
+  let background;
+  const response = await getShares({
+    env,
+    request: new Request('http://localhost/api/shares', {
+      headers: { Cookie: 'fd_session=' + token },
+    }),
+    waitUntil(promise) { background = promise; },
+  });
+  assert.equal((await response.json()).items.length, 1);
+  assert.ok(background);
+  await background;
+  const upgraded = await bucket.head('_$system$/shares/legacy-share.json');
+  assert.ok(upgraded.customMetadata.fdShareSummary);
+});
+
+test('file rename preserves metadata and never overwrites an existing target', async () => {
+  const bucket = new MockR2Bucket();
+  const env = { AUTH_PASSWORD: 'owner-secret', BUCKET: bucket };
+  await bucket.put('old-name.bin', 'contents', {
+    httpMetadata: { contentType: 'application/octet-stream' },
+    customMetadata: { fdUploadedAt: '12345' },
+  });
+  const token = await signToken({ type: 'owner' }, env, 60_000);
+  const move = (from, to, moveId) => postWrite({
+    env,
+    request: new Request('http://localhost/api/write?op=move', {
+      method: 'POST',
+      headers: { Cookie: 'fd_session=' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to, moveId }),
+    }),
+  });
+
+  const renamed = await move('old-name.bin', 'new-name.bin', 'rename-fast-1234');
+  assert.equal(renamed.status, 200);
+  assert.equal(await bucket.head('old-name.bin'), null);
+  const target = await bucket.get('new-name.bin');
+  assert.equal(await target.text(), 'contents');
+  assert.equal(target.customMetadata.fdUploadedAt, '12345');
+
+  await bucket.put('another.bin', 'source');
+  const conflict = await move('another.bin', 'new-name.bin', 'rename-fast-5678');
+  assert.equal(conflict.status, 409);
+  assert.equal(await (await bucket.get('another.bin')).text(), 'source');
+  assert.equal(await (await bucket.get('new-name.bin')).text(), 'contents');
+});

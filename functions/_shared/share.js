@@ -4,6 +4,8 @@ import { randomHex, bytesToHex, hexToBytes, timingSafeEqual } from './auth.js';
 import { mapWithConcurrency } from './concurrency.js';
 
 const enc = new TextEncoder();
+const SUMMARY_METADATA = 'fdShareSummary';
+const REVOKED_METADATA = 'fdShareRevoked';
 
 export function shareKey(id) {
   return SYSTEM + 'shares/' + id + '.json';
@@ -23,6 +25,12 @@ export async function getShare(bucket, id) {
 export async function putShare(bucket, share) {
   await bucket.put(shareKey(share.id), JSON.stringify(share), {
     httpMetadata: { contentType: 'application/json' },
+    // R2 list can return custom metadata without an extra get per share. Keep
+    // only the owner-safe fields here; password hashes remain in the body.
+    customMetadata: {
+      [SUMMARY_METADATA]: JSON.stringify(publicShare(share)),
+      [REVOKED_METADATA]: share.revokedAt ? '1' : '0',
+    },
   });
 }
 
@@ -43,11 +51,25 @@ export async function deleteAllShares(bucket) {
 
 export async function listSharesPage(bucket, cursor, limit = 100) {
   const pageLimit = Math.max(1, Math.min(200, Number(limit) || 100));
-  const res = await bucket.list({ prefix: SYSTEM + 'shares/', cursor: cursor || undefined, limit: pageLimit });
+  const res = await bucket.list({
+    prefix: SYSTEM + 'shares/',
+    cursor: cursor || undefined,
+    limit: pageLimit,
+    include: ['customMetadata'],
+  });
+  const legacyItems = [];
   const loaded = await mapWithConcurrency(res.objects || [], 6, async (object) => {
+      const metadata = object.customMetadata || {};
+      if (metadata[SUMMARY_METADATA]) {
+        if (metadata[REVOKED_METADATA] === '1') return null;
+        try { return JSON.parse(metadata[SUMMARY_METADATA]); } catch (error) {}
+      }
       try {
         const value = await bucket.get(object.key);
-        return value ? JSON.parse(await value.text()) : null;
+        if (!value) return null;
+        const share = JSON.parse(await value.text());
+        if (share) legacyItems.push(share);
+        return share;
       } catch (e) {
         return null;
       }
@@ -55,6 +77,7 @@ export async function listSharesPage(bucket, cursor, limit = 100) {
   return {
     items: loaded.filter((share) => share && !share.revokedAt),
     cursor: res.truncated ? res.cursor : null,
+    legacyItems,
   };
 }
 
@@ -114,7 +137,9 @@ export function publicShare(s) {
     name: s.name,
     isFolder: !!s.isFolder,
     path: s.path,
-    needsPassword: !!s.passwordHash,
+    needsPassword: Object.prototype.hasOwnProperty.call(s, 'needsPassword')
+      ? !!s.needsPassword
+      : !!s.passwordHash,
     expiresAt: s.expiresAt || null,
     createdAt: s.createdAt || null,
   };

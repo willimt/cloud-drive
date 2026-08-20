@@ -23,6 +23,11 @@ export async function onRequestGet(context) {
     url.searchParams.get('cursor') || null,
     url.searchParams.get('limit') || 100
   );
+  // Upgrade old share records after responding. Subsequent list requests can
+  // then use R2 list metadata instead of fetching every JSON object body.
+  if (page.legacyItems.length && typeof context.waitUntil === 'function') {
+    context.waitUntil(Promise.allSettled(page.legacyItems.map((share) => putShare(env.BUCKET, share))));
+  }
   const origin = new URL(request.url).origin;
   return json({
     items: page.items

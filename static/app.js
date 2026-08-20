@@ -99,6 +99,7 @@
   const directoryCache = new Map();
   let shareRecords = [];
   let sharesCursor = null;
+  let sharesRequestSequence = 0;
   let trashRecords = [];
   let trashCursor = null;
   let shareMaintenanceChain = Promise.resolve();
@@ -894,7 +895,7 @@
     const isFolder = kind === 'folder';
     const to = parentOf(path) + newName + (isFolder ? '/' : '');
     const optimistic = beginOptimisticRename(kind, path, to, newName);
-    notify('正在将「' + name + '」重命名为「' + newName + '」…');
+    notify('已显示新名称，正在后台完成重命名…');
     try {
       await runMove(path, to, name);
       optimistic.complete();
@@ -1421,19 +1422,23 @@
     el.sharesRevokeAll.hidden = true;
     el.sharesLoadMore.hidden = true;
     el.sharesList.innerHTML = '<div class="muted">加载中…</div>';
-    await shareMaintenanceChain.catch(() => {});
     await loadSharesPage(false);
   }
 
   async function loadSharesPage(append) {
+    const requestSequence = ++sharesRequestSequence;
     el.sharesLoadMore.disabled = true;
     try {
-      const cursor = append && sharesCursor ? '?cursor=' + encodeURIComponent(sharesCursor) : '';
+      const params = new URLSearchParams({ limit: '30' });
+      if (append && sharesCursor) params.set('cursor', sharesCursor);
+      const cursor = '?' + params.toString();
       const page = await api('/api/shares' + cursor);
+      if (requestSequence !== sharesRequestSequence) return;
       shareRecords = append ? shareRecords.concat(page.items || []) : (page.items || []);
       sharesCursor = page.cursor || null;
       renderShares(shareRecords);
     } catch (e) {
+      if (requestSequence !== sharesRequestSequence) return;
       if (!append) el.sharesList.innerHTML = '<div class="muted">加载失败：' + e.message + '</div>';
       else alert('加载更多分享失败：' + e.message);
     } finally {
@@ -1487,6 +1492,13 @@
   el.btnTrash.addEventListener('click', openTrash);
   el.trashClose.addEventListener('click', () => hide(el.trashDialog));
   el.trashLoadMore.addEventListener('click', () => loadTrashPage(true));
+
+  // 点击对话框外的遮罩即可关闭；卡片内部点击不会触发。
+  [el.shareDialog, el.sharesDialog, el.trashDialog].forEach((dialog) => {
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) hide(dialog);
+    });
+  });
 
   async function openTrash() {
     show(el.trashDialog);
