@@ -19,5 +19,5 @@ export async function onRequestGet(context) {
     needsPassword: !!share.passwordHash,
     authenticated: !!token,
     expiresAt: share.expiresAt || null,
-  });
+  }, 200, { 'Cache-Control': 'no-store' });
 }

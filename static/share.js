@@ -2,7 +2,15 @@
 (function () {
   'use strict';
 
-  const id = decodeURIComponent(location.pathname.replace(/^\/s\/?/, '') || '');
+  // 只提取 /s/{id} 中的单个路径段，并兼容消息应用追加的尾斜杠。
+  // 之前直接移除 `/s/`，尾斜杠会被拼进 API 地址，最终被误报为“链接不存在”。
+  function shareIdFromPath(pathname) {
+    const match = String(pathname || '').match(/(?:^|\/)s\/([^/]+)\/?$/i);
+    if (!match) return '';
+    try { return decodeURIComponent(match[1]).trim(); } catch (e) { return ''; }
+  }
+
+  const id = shareIdFromPath(location.pathname);
   const root = document.getElementById('root');
   const state = { rel: '', files: [], folders: [], cursor: null, info: null };
 
@@ -58,7 +66,7 @@
   }
 
   async function verify(pwd) {
-    const r = await getJSON('/api/share/' + id + '/verify', {
+    const r = await getJSON('/api/share/' + encodeURIComponent(id) + '/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pwd }),
@@ -73,7 +81,7 @@
   async function loadList(append) {
     if (append && !state.cursor) return;
     const cursor = append ? '&cursor=' + encodeURIComponent(state.cursor) : '';
-    const r = await getJSON('/api/share/' + id + '/list?path=' + encodeURIComponent(state.rel) + cursor);
+    const r = await getJSON('/api/share/' + encodeURIComponent(id) + '/list?path=' + encodeURIComponent(state.rel) + cursor);
     if (r.status !== 200) { showMessage(r.data.error || '加载失败'); return; }
     if (append) {
       const fileMap = new Map(state.files.map((f) => [f.path, f]));
@@ -180,7 +188,12 @@
   }
 
   async function main() {
-    const r = await getJSON('/api/share/' + id);
+    if (!/^[a-f0-9]{24}$/i.test(id)) {
+      showMessage('分享链接格式不正确');
+      return;
+    }
+
+    const r = await getJSON('/api/share/' + encodeURIComponent(id), { cache: 'no-store' });
     if (r.status === 404) { showMessage('分享链接不存在'); return; }
     if (r.status === 410) { showMessage('该分享链接已过期'); return; }
     if (r.status !== 200) { showMessage(r.data.error || '加载失败'); return; }
@@ -190,7 +203,7 @@
       if (state.info.needsPassword) { showPassword(); return; }
 
       // 无密码分享也签发分享会话；raw/list 接口始终只接受受签名的会话。
-      const verified = await getJSON('/api/share/' + id + '/verify', {
+      const verified = await getJSON('/api/share/' + encodeURIComponent(id) + '/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: '' }),
