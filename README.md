@@ -35,7 +35,7 @@ R2 存储桶不需要、也不应该开启公开访问。所有文件都通过 P
 .
 ├─ index.html                 登录和云盘主界面
 ├─ share.html                 公开分享页面
-├─ _redirects                 将 /s/* 映射到分享页面
+├─ _redirects                 将 /s/* 映射到无扩展名的分享页面
 ├─ static/                    前端 JavaScript 和 CSS
 ├─ functions/
 │  ├─ _middleware.js          全站访问控制
