@@ -1,0 +1,14 @@
+{
+  "name": "cloud-drive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev . --r2=BUCKET",
+    "test": "node --test",
+    "check": "node --check static/app.js && node --check static/share.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.124.0"
+  }
+}

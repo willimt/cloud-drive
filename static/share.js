@@ -4,7 +4,7 @@
 
   const id = decodeURIComponent(location.pathname.replace(/^\/s\/?/, '') || '');
   const root = document.getElementById('root');
-  const state = { rel: '', files: [], folders: [], info: null };
+  const state = { rel: '', files: [], folders: [], cursor: null, info: null };
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,6 +16,14 @@
     let i = 0;
     while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
     return n.toFixed(n >= 10 || i === 0 ? 0 : 1) + ' ' + u[i];
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const p = (x) => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
   async function getJSON(url, opts) {
@@ -62,11 +70,21 @@
     await main();
   }
 
-  async function loadList() {
-    const r = await getJSON('/api/share/' + id + '/list?path=' + encodeURIComponent(state.rel));
+  async function loadList(append) {
+    if (append && !state.cursor) return;
+    const cursor = append ? '&cursor=' + encodeURIComponent(state.cursor) : '';
+    const r = await getJSON('/api/share/' + id + '/list?path=' + encodeURIComponent(state.rel) + cursor);
     if (r.status !== 200) { showMessage(r.data.error || '加载失败'); return; }
-    state.files = r.data.files || [];
-    state.folders = r.data.folders || [];
+    if (append) {
+      const fileMap = new Map(state.files.map((f) => [f.path, f]));
+      for (const file of r.data.files || []) fileMap.set(file.path, file);
+      state.files = Array.from(fileMap.values());
+      state.folders = Array.from(new Set(state.folders.concat(r.data.folders || [])));
+    } else {
+      state.files = r.data.files || [];
+      state.folders = r.data.folders || [];
+    }
+    state.cursor = r.data.cursor || null;
     renderList();
   }
 
@@ -91,9 +109,10 @@
         '<div class="row-main"><span class="icon">📁</span><span class="name">' + esc(name) + '</span></div></div>';
     });
     (state.files || []).forEach((f) => {
+      const uploadedAt = fmtTime(f.uploaded);
       rows += '<div class="row" data-file="' + esc(f.rel) + '">' +
         '<div class="row-main"><span class="icon">📄</span><span class="name">' + esc(f.name) + '</span>' +
-        '<span class="meta">' + fmtSize(f.size) + '</span></div>' +
+        '<span class="meta">' + fmtSize(f.size) + (uploadedAt ? ' · 上传于 ' + uploadedAt : '') + '</span></div>' +
         '<a class="btn" href="/api/raw?path=' + encodeURIComponent(f.path) + '&dl=1">下载</a></div>';
     });
 
@@ -103,6 +122,7 @@
       '<div class="share-card" style="text-align:left">' +
       renderBreadcrumb() +
       '<div class="share-list">' + (rows || '<div class="muted">此目录为空</div>') + '</div>' +
+      (state.cursor ? '<button id="share-load-more" class="btn" style="margin:12px auto 0">加载更多</button>' : '') +
       '</div></div>';
 
     const crumbRoot = document.getElementById('crumb-root');
@@ -120,6 +140,8 @@
         if (f) preview(f);
       });
     });
+    const loadMore = document.getElementById('share-load-more');
+    if (loadMore) loadMore.addEventListener('click', () => loadList(true));
   }
 
   function preview(f) {
@@ -164,7 +186,21 @@
     if (r.status !== 200) { showMessage(r.data.error || '加载失败'); return; }
 
     state.info = r.data;
-    if (state.info.needsPassword && !state.info.authenticated) { showPassword(); return; }
+    if (!state.info.authenticated) {
+      if (state.info.needsPassword) { showPassword(); return; }
+
+      // 无密码分享也签发分享会话；raw/list 接口始终只接受受签名的会话。
+      const verified = await getJSON('/api/share/' + id + '/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: '' }),
+      });
+      if (verified.status !== 200) {
+        showMessage(verified.data.error || '分享验证失败');
+        return;
+      }
+      return main();
+    }
     if (state.info.isFolder) { await loadList(); }
     else { renderFile(); }
   }

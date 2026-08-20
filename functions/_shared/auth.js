@@ -64,7 +64,7 @@ export function timingSafeEqual(a, b) {
 }
 
 function secret(env) {
-  return (env && env.AUTH_PASSWORD) || '';
+  return (env && (env.SESSION_SECRET || env.AUTH_PASSWORD)) || '';
 }
 
 // ---------- 令牌 ----------

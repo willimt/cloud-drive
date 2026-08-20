@@ -1,0 +1,5 @@
+# 复制本文件为 .dev.vars，并设置一个仅供本地开发使用的强密码。
+# .dev.vars 已加入 .gitignore，不会被提交。
+AUTH_PASSWORD="change-me-to-a-strong-password"
+# 用于签名登录和分享 Cookie；正式环境应设置为与登录密码不同的随机长字符串。
+SESSION_SECRET="change-me-to-an-independent-random-secret"

@@ -2,6 +2,7 @@
 import { json } from '../_shared/bucket.js';
 import { getOwnerSession, randomHex } from '../_shared/auth.js';
 import { putShare, deleteShare, listShares, publicShare, hashPassword } from '../_shared/share.js';
+import { normalizeUserPath, userPathExists } from '../_shared/validation.js';
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -27,10 +28,14 @@ export async function onRequestPost(context) {
     body = await request.json();
   } catch (e) {}
 
-  const path = String(body.path || '').replace(/^\/+/, '');
-  if (!path) return json({ error: '缺少路径' }, 400);
-
-  const isFolder = !!body.isFolder || path.endsWith('/');
+  const rawPath = String(body.path || '').replace(/^\/+/, '');
+  const isFolder = !!body.isFolder || rawPath.endsWith('/');
+  const checked = normalizeUserPath(rawPath, { directory: isFolder });
+  if (!checked.ok) return json({ error: checked.error }, 400);
+  const path = checked.value;
+  if (!(await userPathExists(env.BUCKET, path, isFolder))) {
+    return json({ error: '分享目标不存在' }, 404);
+  }
   const id = randomHex(12);
 
   const share = {

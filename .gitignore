@@ -5,3 +5,7 @@
 Thumbs.db
 *.log
 node_modules/
+.dev.vars
+.env
+.env.*
+!.env.example

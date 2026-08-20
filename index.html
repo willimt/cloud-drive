@@ -27,24 +27,38 @@
       <div class="brand">☁️ 我的云盘</div>
       <nav id="breadcrumb" class="breadcrumb"></nav>
       <div class="spacer"></div>
-      <input id="search" type="search" placeholder="搜索当前目录" />
+      <input id="search" type="search" placeholder="搜索整个云盘" />
+      <button id="btn-view" class="btn" title="切换视图">网格</button>
       <button id="btn-upload" class="btn">上传</button>
       <button id="btn-mkdir" class="btn">新建文件夹</button>
       <button id="btn-shares" class="btn">我的分享</button>
+      <button id="btn-trash" class="btn">回收站</button>
       <button id="btn-logout" class="btn ghost">退出</button>
     </header>
+
+    <div id="selection-bar" class="selection-bar" hidden>
+      <span id="selection-count">已选择 0 项</span>
+      <button id="selection-move" class="btn">批量移动</button>
+      <button id="selection-delete" class="btn danger">移到回收站</button>
+      <button id="selection-clear" class="btn ghost">取消选择</button>
+    </div>
 
     <input type="file" id="file-input" multiple hidden />
 
     <main id="file-area" class="file-area">
       <div id="drop-hint" class="drop-hint">拖拽文件到这里上传</div>
       <div id="file-list" class="file-list"></div>
+      <button id="load-more" class="btn load-more" hidden>加载更多</button>
       <div id="empty" class="empty" hidden>这里还没有文件</div>
     </main>
 
     <div id="progress-wrap" class="progress-wrap" hidden>
       <span id="progress-name"></span>
       <progress id="progress" max="100" value="0"></progress>
+      <div class="progress-actions">
+        <button id="progress-pause" class="btn ghost" hidden>暂停</button>
+        <button id="progress-cancel" class="btn danger">取消</button>
+      </div>
     </div>
   </div>
 
@@ -94,6 +108,18 @@
       <div id="shares-list" class="shares-list"></div>
       <div class="modal-actions">
         <button id="shares-close" class="btn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 回收站 -->
+  <div id="trash-dialog" class="modal" hidden>
+    <div class="modal-card wide">
+      <h2>回收站</h2>
+      <p class="muted">删除的内容会继续占用 R2 存储空间，永久删除后不可恢复。</p>
+      <div id="trash-list" class="shares-list"></div>
+      <div class="modal-actions">
+        <button id="trash-close" class="btn">关闭</button>
       </div>
     </div>
   </div>

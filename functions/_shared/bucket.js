@@ -19,14 +19,17 @@ export function parsePath(request) {
   return p.replace(/^\/+/, '');
 }
 
-// 列出某目录下的文件和子目录（不含系统目录、不含文件夹标记）
-export async function listDir(bucket, path) {
+// 分页列出某目录下的文件和子目录（不含系统目录、不含文件夹标记）
+export async function listDir(bucket, path, options = {}) {
   const prefix = path ? (path.endsWith('/') ? path : path + '/') : '';
-  const res = await bucket.list({
+  const listOptions = {
     prefix,
     delimiter: '/',
     include: ['httpMetadata', 'customMetadata'],
-  });
+    limit: Math.min(1000, Math.max(1, Number(options.limit) || 500)),
+  };
+  if (options.cursor) listOptions.cursor = options.cursor;
+  const res = await bucket.list(listOptions);
 
   const files = (res.objects || [])
     .filter((o) => !o.key.endsWith('/_$folder$'))
@@ -40,19 +43,23 @@ export async function listDir(bucket, path) {
 
   let folders = (res.delimitedPrefixes || []).filter((f) => f !== SYSTEM && f !== prefix);
 
-  return { files, folders };
+  return {
+    files,
+    folders,
+    cursor: res.truncated ? res.cursor : null,
+    truncated: !!res.truncated,
+  };
 }
 
 // 递归删除某个前缀下的所有对象（用于删除文件夹）
 export async function deletePrefix(bucket, prefix) {
   const p = prefix.endsWith('/') ? prefix : prefix + '/';
-  let cursor;
-  do {
-    const res = await bucket.list({ prefix: p, cursor });
+  while (true) {
+    const res = await bucket.list({ prefix: p, limit: 1000 });
     const keys = (res.objects || []).map((o) => o.key);
-    for (const k of keys) await bucket.delete(k);
-    cursor = res.truncated ? res.cursor : undefined;
-  } while (cursor);
+    if (!keys.length) return;
+    await bucket.delete(keys);
+  }
 }
 
 // 复制单个对象（保留元数据）
@@ -63,20 +70,4 @@ export async function copyObject(bucket, src, dst) {
     httpMetadata: obj.httpMetadata,
     customMetadata: obj.customMetadata,
   });
-}
-
-// 移动整个前缀（文件夹）；from / to 均以 / 结尾
-export async function movePrefix(bucket, from, to) {
-  const fromP = from.endsWith('/') ? from : from + '/';
-  const toP = to.endsWith('/') ? to : to + '/';
-  let cursor;
-  do {
-    const res = await bucket.list({ prefix: fromP, cursor });
-    for (const o of res.objects || []) {
-      const rel = o.key.slice(fromP.length);
-      await copyObject(bucket, o.key, toP + rel);
-      await bucket.delete(o.key);
-    }
-    cursor = res.truncated ? res.cursor : undefined;
-  } while (cursor);
 }

@@ -1,0 +1,5 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cloud-drive",
+  "compatibility_date": "2026-08-20"
+}

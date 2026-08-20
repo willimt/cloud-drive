@@ -2,6 +2,7 @@
 import { parsePath, json } from '../_shared/bucket.js';
 import { getOwnerSession, getShareToken } from '../_shared/auth.js';
 import { getShare, isShareExpired } from '../_shared/share.js';
+import { normalizeUserPath } from '../_shared/validation.js';
 
 function parseRangeHeader(header, total) {
   if (!header) return null;
@@ -39,8 +40,11 @@ async function isAllowed(request, env, path) {
 export async function onRequestGet(context) {
   const { request, env } = context;
   const url = new URL(request.url);
-  const path = parsePath(request);
+  const checked = normalizeUserPath(parsePath(request), { directory: false });
+  if (!checked.ok) return json({ error: checked.error }, 400);
+  const path = checked.value;
   const dl = url.searchParams.get('dl') === '1';
+  const thumbnail = url.searchParams.get('thumb') === '1';
 
   if (!(await isAllowed(request, env, path))) {
     return json({ error: '未授权' }, 401);
@@ -52,11 +56,26 @@ export async function onRequestGet(context) {
   const headers = new Headers();
   headers.set('Content-Type', (head.httpMetadata && head.httpMetadata.contentType) || 'application/octet-stream');
   headers.set('Accept-Ranges', 'bytes');
+  headers.set('Vary', 'Cookie');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Cache-Control', thumbnail ? 'private, max-age=300, must-revalidate' : 'private, no-cache');
+  const etag = head.httpEtag || head.etag;
+  if (etag) headers.set('ETag', etag);
+  if (head.uploaded) headers.set('Last-Modified', new Date(head.uploaded).toUTCString());
   const filename = path.split('/').filter(Boolean).pop() || 'file';
   headers.set(
     'Content-Disposition',
     dl ? "attachment; filename*=UTF-8''" + encodeURIComponent(filename) : 'inline'
   );
+
+  const contentType = headers.get('Content-Type');
+  if (!dl && (contentType === 'text/html' || contentType === 'image/svg+xml')) {
+    headers.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+  }
+
+  if (!request.headers.get('range') && etag && request.headers.get('if-none-match') === etag) {
+    return new Response(null, { status: 304, headers });
+  }
 
   const range = parseRangeHeader(request.headers.get('range'), head.size);
   let status = 200;
