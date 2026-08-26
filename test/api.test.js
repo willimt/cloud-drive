@@ -54,6 +54,31 @@ test('concurrent same-name uploads reserve different destination keys', async ()
   assert.ok(await bucket.head('photo (1).jpg'));
 });
 
+test('markdown files are created with their content type and upload time', async () => {
+  const bucket = new MockR2Bucket();
+  const env = { AUTH_PASSWORD: 'owner-secret', BUCKET: bucket };
+  const token = await signToken({ type: 'owner' }, env, 60_000);
+  const create = (body) => write({
+    env,
+    request: new Request('http://localhost/api/write?path=notes%2Fdaily.md', {
+      method: 'PUT',
+      headers: { Cookie: 'fd_session=' + token, 'Content-Type': 'text/markdown;charset=utf-8' },
+      body,
+    }),
+  });
+
+  const first = await create('# Daily note');
+  const second = await create('Second note');
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal((await second.json()).key, 'notes/daily (1).md');
+
+  const stored = await bucket.get('notes/daily.md');
+  assert.equal(await stored.text(), '# Daily note');
+  assert.equal(stored.httpMetadata.contentType, 'text/markdown;charset=utf-8');
+  assert.ok(Number(stored.customMetadata.fdUploadedAt) > 0);
+});
+
 test('multipart upload initialization returns its numbered destination path', async () => {
   const bucket = new MockR2Bucket();
   await bucket.put('video.mp4', 'original');

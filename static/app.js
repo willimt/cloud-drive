@@ -33,6 +33,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  const markdownState = window.CloudDriveMarkdownState;
   const el = {
     loginView: $('login-view'),
     loginForm: $('login-form'),
@@ -63,6 +64,13 @@
     previewName: $('preview-name'),
     previewBody: $('preview-body'),
     previewClose: $('preview-close'),
+    markdownDialog: $('markdown-dialog'),
+    markdownForm: $('markdown-form'),
+    markdownDirectory: $('markdown-directory'),
+    markdownName: $('markdown-name'),
+    markdownContent: $('markdown-content'),
+    markdownCancel: $('markdown-cancel'),
+    markdownSave: $('markdown-save'),
     shareDialog: $('share-dialog'),
     shareTarget: $('share-target'),
     sharePassword: $('share-password'),
@@ -103,6 +111,7 @@
   let trashRecords = [];
   let trashCursor = null;
   let shareMaintenanceChain = Promise.resolve();
+  let markdownSession = null;
 
   // ---------- 基础工具 ----------
   function show(node) { node.hidden = false; }
@@ -601,7 +610,14 @@
     if (!el.ctxMenu.contains(e.target)) hide(el.ctxMenu);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { hide(el.ctxMenu); hide(el.preview); hide(el.shareDialog); hide(el.sharesDialog); hide(el.trashDialog); }
+    if (e.key === 'Escape') {
+      hide(el.ctxMenu);
+      hide(el.preview);
+      closeMarkdownDialog();
+      hide(el.shareDialog);
+      hide(el.sharesDialog);
+      hide(el.trashDialog);
+    }
   });
 
   // ---------- 文件操作 ----------
@@ -805,6 +821,96 @@
       await api('/api/write?path=' + encodeURIComponent(state.cwd + name) + '&op=mkdir', { method: 'PUT' });
       refreshCurrentDirectory();
     } catch (e) { alert('新建失败：' + e.message); }
+  }
+
+  function openMarkdownDialog() {
+    if (markdownSession && markdownSession.saving) return;
+    markdownSession = markdownState.createSession(state.cwd);
+    el.markdownDirectory.textContent = '保存位置：' + (markdownSession.directory || '根目录');
+    el.markdownName.value = '未命名.md';
+    el.markdownContent.value = '';
+    el.markdownName.readOnly = false;
+    el.markdownContent.readOnly = false;
+    el.markdownSave.disabled = false;
+    el.markdownCancel.disabled = false;
+    el.markdownSave.textContent = '保存';
+    show(el.markdownDialog);
+    requestAnimationFrame(() => {
+      el.markdownName.focus();
+      el.markdownName.setSelectionRange(0, '未命名'.length);
+    });
+  }
+
+  function closeMarkdownDialog(force) {
+    if (el.markdownDialog.hidden) return true;
+    const decision = markdownState.closeDecision(markdownSession);
+    if (decision === 'blocked') {
+      notify('Markdown 正在保存，请稍候');
+      return false;
+    }
+    if (!force && decision === 'confirm' && !window.confirm('内容尚未保存，确定放弃吗？')) return false;
+    hide(el.markdownDialog);
+    markdownSession = null;
+    return true;
+  }
+
+  async function saveMarkdown() {
+    const session = markdownSession;
+    const operation = markdownState.beginSave(session);
+    if (!operation) return;
+    let name;
+    try {
+      name = markdownState.normalizeFilename(el.markdownName.value);
+    } catch (error) {
+      markdownState.finishSave(session, operation, false);
+      alert(error.message);
+      el.markdownName.focus();
+      return;
+    }
+
+    const file = new Blob([el.markdownContent.value], { type: 'text/markdown;charset=utf-8' });
+    if (file.size > 32 * 1024 * 1024) {
+      markdownState.finishSave(session, operation, false);
+      alert('Markdown 内容不能超过 32 MiB');
+      return;
+    }
+
+    el.markdownSave.disabled = true;
+    el.markdownCancel.disabled = true;
+    el.markdownName.readOnly = true;
+    el.markdownContent.readOnly = true;
+    el.markdownSave.textContent = '保存中…';
+    try {
+      const result = await api('/api/write?path=' + encodeURIComponent(operation.directory + name), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/markdown;charset=utf-8' },
+        body: file,
+      });
+      if (!markdownState.isCurrent(markdownSession, operation)) return;
+      markdownState.finishSave(session, operation, true);
+      hide(el.markdownDialog);
+      markdownSession = null;
+      const savedName = basename(result.key);
+      if (result.renamedFrom) {
+        notify('同名文件已存在，已创建为「' + savedName + '」');
+      } else {
+        notify('已创建「' + savedName + '」');
+      }
+      invalidateDirectory(operation.directory);
+      if (state.cwd === operation.directory) await refreshCurrentDirectory();
+    } catch (error) {
+      if (!markdownState.isCurrent(markdownSession, operation)) return;
+      markdownState.finishSave(session, operation, false);
+      alert('创建 Markdown 失败：' + error.message);
+    } finally {
+      if (markdownState.isCurrent(markdownSession, operation)) {
+        el.markdownSave.disabled = false;
+        el.markdownCancel.disabled = false;
+        el.markdownName.readOnly = false;
+        el.markdownContent.readOnly = false;
+        el.markdownSave.textContent = '保存';
+      }
+    }
   }
 
   function beginOptimisticRename(kind, from, to, newName) {
@@ -1196,7 +1302,22 @@
   }
 
   document.getElementById('btn-upload').addEventListener('click', () => el.fileInput.click());
+  document.getElementById('btn-new-md').addEventListener('click', openMarkdownDialog);
   document.getElementById('btn-mkdir').addEventListener('click', mkdir);
+  el.markdownCancel.addEventListener('click', () => closeMarkdownDialog());
+  const markMarkdownDirty = () => markdownState.markDirty(markdownSession);
+  el.markdownName.addEventListener('input', markMarkdownDirty);
+  el.markdownContent.addEventListener('input', markMarkdownDirty);
+  el.markdownForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveMarkdown();
+  });
+  el.markdownContent.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      event.preventDefault();
+      el.markdownForm.requestSubmit();
+    }
+  });
   el.fileInput.addEventListener('change', () => {
     if (el.fileInput.files.length) uploadFiles(el.fileInput.files);
     el.fileInput.value = '';
@@ -1494,6 +1615,9 @@
   el.trashLoadMore.addEventListener('click', () => loadTrashPage(true));
 
   // 点击对话框外的遮罩即可关闭；卡片内部点击不会触发。
+  el.markdownDialog.addEventListener('click', (event) => {
+    if (event.target === el.markdownDialog) closeMarkdownDialog();
+  });
   [el.shareDialog, el.sharesDialog, el.trashDialog].forEach((dialog) => {
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) hide(dialog);

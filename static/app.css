@@ -49,7 +49,7 @@ html, body {
 }
 
 button { font: inherit; cursor: pointer; }
-input, select { font: inherit; }
+input, select, textarea { font: inherit; }
 
 /* ---------- 登录 ---------- */
 .login-wrap {
@@ -332,17 +332,27 @@ input, select { font: inherit; }
   overflow: auto;
 }
 .modal-card.wide { width: 640px; }
+.modal-card.markdown-card { width: 760px; }
 .modal-card h2 { margin: 0; font-size: 18px; }
 .muted { color: var(--muted); margin: 0; font-size: 13px; word-break: break-all; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
-.field input, .field select {
+.field input, .field select, .field textarea {
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
   outline: none;
   color: var(--text);
+  background: var(--card);
 }
-.field input:focus { border-color: var(--accent); }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+.markdown-editor {
+  width: 100%;
+  min-height: min(52vh, 430px);
+  resize: vertical;
+  line-height: 1.6;
+  tab-size: 2;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
 #share-result { display: flex; gap: 8px; }
 #share-result input {

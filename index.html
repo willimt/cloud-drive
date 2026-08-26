@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex" />
   <title>我的云盘</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
-  <link rel="stylesheet" href="/static/app.css?v=20260820-2" />
+  <link rel="stylesheet" href="/static/app.css?v=20260826-1" />
 </head>
 <body>
   <!-- 登录 -->
@@ -30,6 +30,7 @@
       <input id="search" type="search" placeholder="搜索整个云盘" />
       <button id="btn-view" class="btn" title="切换视图">网格</button>
       <button id="btn-upload" class="btn">上传</button>
+      <button id="btn-new-md" class="btn">新建 Markdown</button>
       <button id="btn-mkdir" class="btn">新建文件夹</button>
       <button id="btn-shares" class="btn">我的分享</button>
       <button id="btn-trash" class="btn">回收站</button>
@@ -72,6 +73,24 @@
       <button id="preview-close" class="icon-btn">✕</button>
     </div>
     <div id="preview-body" class="preview-body"></div>
+  </div>
+
+  <!-- 新建 Markdown -->
+  <div id="markdown-dialog" class="modal" hidden>
+    <form id="markdown-form" class="modal-card markdown-card">
+      <h2>新建 Markdown</h2>
+      <p id="markdown-directory" class="muted"></p>
+      <label class="field">文件名
+        <input id="markdown-name" type="text" maxlength="240" placeholder="例如：笔记.md" required />
+      </label>
+      <label class="field">内容
+        <textarea id="markdown-content" class="markdown-editor" placeholder="# 标题&#10;&#10;从这里开始写 Markdown…"></textarea>
+      </label>
+      <div class="modal-actions">
+        <button id="markdown-cancel" type="button" class="btn ghost">取消</button>
+        <button id="markdown-save" type="submit" class="btn primary">保存</button>
+      </div>
+    </form>
   </div>
 
   <!-- 创建分享 -->
@@ -127,6 +146,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20260820-4"></script>
+  <script src="/static/markdown-state.js?v=20260826-1"></script>
+  <script src="/static/app.js?v=20260826-2"></script>
 </body>
 </html>
